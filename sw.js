@@ -1,5 +1,5 @@
 // 晚风 · Service Worker：缓存界面静态文件，让“添加到主屏幕”后断网也能打开界面
-const CACHE = 'wanfeng-shell-v1';
+const CACHE = 'wanfeng-shell-v2';
 const ASSETS = [
   './',
   './index.html',
@@ -28,6 +28,9 @@ self.addEventListener('activate', (e) => {
   );
 });
 
+// 页面 / 脚本 / 样式 / manifest 走“网络优先”：线上更新后用户刷新就能拿到新版本，断网再退回缓存
+const TEXT_RE = /\.(html|js|mjs|css|webmanifest|json)$/i;
+
 self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET') return;
@@ -35,7 +38,33 @@ self.addEventListener('fetch', (e) => {
   // 只处理本站的静态资源；模型文件（HF / hf-mirror）交给 transformers.js 自己的缓存
   if (url.origin !== self.location.origin) return;
   if (/\.(exe|apk)$/i.test(url.pathname)) return;
+
+  const isHTML = req.mode === 'navigate' || url.pathname === '/' || /\/$/.test(url.pathname) || /\.html$/i.test(url.pathname);
+  const isText = isHTML || TEXT_RE.test(url.pathname);
+
+  if (isText) {
+    e.respondWith(
+      fetch(req)
+        .then((res) => {
+          if (res && res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {});
+          }
+          return res;
+        })
+        .catch(() => caches.match(req, { ignoreSearch: true }).then((hit) => hit || caches.match('./index.html')))
+    );
+    return;
+  }
+
+  // 图片 / wasm 这类不变的二进制资源走缓存优先
   e.respondWith(
-    caches.match(req, { ignoreSearch: true }).then((hit) => hit || fetch(req))
+    caches.match(req, { ignoreSearch: true }).then((hit) => hit || fetch(req).then((res) => {
+      if (res && res.ok) {
+        const copy = res.clone();
+        caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {});
+      }
+      return res;
+    }))
   );
 });

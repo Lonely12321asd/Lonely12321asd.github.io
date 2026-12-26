@@ -6,18 +6,18 @@
 
 ## 这是什么
 
-- **网页版**（仓库根目录）：打开网址就能用，不需要安装。模型在你的浏览器里本地运行，第一次打开会下载约 500MB 的模型文件（之后会被浏览器缓存）；对话不会上传到任何服务器。
-- **手机版**：安卓手机在网站页面点「📱 下载手机版安装包（Android）」下载 `Wanfeng-Android.apk` 安装即可（安装包是 WebView 套壳，打开的就是网页版晚风，首次聊天需在 Wi-Fi 下下载约 500MB 模型）；iPhone 用 Safari 打开本页 → 分享 → 添加到主屏幕（已支持 PWA：`manifest.webmanifest` + `sw.js`，添加到主屏幕后会像 App 一样全屏打开）。
+- **网页版**（仓库根目录）：打开网址就能用，不需要安装。模型在你的浏览器里本地运行，第一次打开会下载约 600MB 的模型文件（之后会被浏览器缓存）；对话不会上传到任何服务器。
+- **手机版**：安卓手机在网站页面点「📱 下载手机版安装包（Android）」下载 `Wanfeng-Android.apk` 安装即可（安装包是 WebView 套壳，打开的就是网页版晚风，首次聊天需在 Wi-Fi 下下载约 600MB 模型）；iPhone 用 Safari 打开本页 → 分享 → 添加到主屏幕（已支持 PWA：`manifest.webmanifest` + `sw.js`，添加到主屏幕后会像 App 一样全屏打开）。
 - **桌面版**（Windows 安装包）：在网站页面底部点「下载 Windows 桌面版安装包」下载 `Wanfeng-Setup.exe`，安装后自动配置 Python 环境、下载 Qwen2.5-3B-Instruct 模型（约 6.2GB，支持断点续传），用本机显卡推理；源码在 `desktop/` 目录。
 
 ## 网页版怎么工作的
 
 - 纯静态页面（`index.html` / `app.js` / `style.css`），托管在 GitHub Pages，没有后端服务器，也不需要 API Key。
 - 推理用 [transformers.js](https://github.com/huggingface/transformers.js)：`transformers.min.js` 和 onnxruntime 的 wasm 文件直接放在仓库根目录，不依赖外部 CDN。
-- 模型文件来自 Hugging Face 上的 `onnx-community/Qwen2.5-1.5B-Instruct`；页面会自动探测：能连上 huggingface.co 就用官方源，否则用 hf-mirror.com 镜像。
-- 有 WebGPU 的浏览器（Chrome / Edge 新版）走 WebGPU + q4f16；否则自动退回 CPU（WASM）+ q8 模式，会慢一些。
-- 对话用 Qwen 的 ChatML 模板，直接解码新生成的 token；输出还会经过「循环复读裁剪 + 退化检测」，检测到胡言乱语时自动切到内置共情话术兜底。
-- 时间日期问题直接按本机时间回答；检测到自伤念头时追加心理援助热线。
+- 模型文件来自 Hugging Face 上的 `onnx-community/Qwen3-0.6B-ONNX`（q8 量化，约 600MB）；页面会自动探测：能连上 huggingface.co 就用官方源，否则用 hf-mirror.com 镜像。
+- 统一走 CPU（WASM）+ q8 模式（之前的 Qwen2.5-0.5B-Instruct q8 质量不稳定、容易答非所问，已换成 Qwen3-0.6B，并关闭思考模式）。
+- 对话用 Qwen 的 ChatML 模板（`enable_thinking: false`），直接解码新生成的 token；输出还会经过「循环复读裁剪 + 退化检测」，检测到胡言乱语时自动切到内置共情话术兜底。
+- 时间日期问题直接按本机时间回答；日常寒暄（你好、在吗、你猜、谢谢、晚安等）和常见情绪（难过、焦虑、累、失眠、失恋、生气等）走内置的高质量话术，其余话题交给本地模型生成；检测到自伤念头时追加心理援助热线。
 
 ## 桌面版（`desktop/` 与安装包）
 
