@@ -377,13 +377,13 @@ button#send:disabled { opacity: 0.5; cursor: not-allowed; }
   .desktop-row { margin-bottom: 6px; }
 }
 
-/* 手机端模式提示卡（极速模式 / 本地 AI 模型切换） */
+/* 手机端模式提示卡（极速模式 / 云端 AI / 本地模型切换） */
 .mode-card {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  gap: 6px;
   margin: 0 12px 10px 12px;
-  padding: 8px 10px;
+  padding: 9px 10px;
   background: #fffdf9;
   border: 1px dashed var(--line);
   border-radius: 12px;
@@ -391,21 +391,74 @@ button#send:disabled { opacity: 0.5; cursor: not-allowed; }
   color: var(--sub);
   line-height: 1.5;
 }
-.mode-text { flex: 1; min-width: 0; }
+.mode-text { min-width: 0; }
+.mode-btns { display: flex; flex-wrap: wrap; gap: 6px; }
 .mode-btn {
   flex-shrink: 0;
   border: 1px solid var(--accent);
-  background: #fff;
-  color: var(--accent-dark);
+  background: var(--accent);
+  color: #fff;
   font-size: 11.5px;
   font-weight: 600;
-  padding: 5px 9px;
+  padding: 5px 10px;
   border-radius: 999px;
   cursor: pointer;
   white-space: nowrap;
   font-family: inherit;
 }
-.mode-btn:hover, .mode-btn:active { background: var(--accent); color: #fff; }
+.mode-btn:hover, .mode-btn:active { background: var(--accent-dark); border-color: var(--accent-dark); }
+.mode-btn.ghost { background: #fff; color: var(--accent-dark); }
+.mode-btn.ghost:hover, .mode-btn.ghost:active { background: #fff; color: var(--accent-dark); }
+
+/* 云端 AI 暂时不可用时的提示行 */
+.cloud-warn {
+  font-size: 11px;
+  color: var(--sub);
+  margin: 4px 0 0 2px;
+  line-height: 1.5;
+}
+
+/* 云端 AI 设置弹窗 */
+.cloud-mask {
+  position: fixed;
+  inset: 0;
+  background: rgba(40, 34, 28, 0.38);
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+.cloud-panel {
+  width: min(430px, 100%);
+  max-height: 86vh;
+  overflow-y: auto;
+  background: #fff;
+  border-radius: 18px;
+  padding: 16px 16px 14px;
+  box-shadow: 0 14px 40px rgba(60, 45, 30, 0.28);
+  color: var(--text);
+}
+.cloud-panel h3 { margin: 0 0 8px; font-size: 17px; }
+.cloud-desc { margin: 0 0 12px; font-size: 12px; line-height: 1.6; color: var(--sub); }
+.cloud-row { margin-bottom: 10px; }
+.cloud-row label { display: block; font-size: 12px; font-weight: 600; color: var(--text); margin-bottom: 4px; }
+.cloud-row input, .cloud-row select {
+  width: 100%;
+  padding: 9px 10px;
+  font-size: 14px;
+  font-family: inherit;
+  color: var(--text);
+  background: #fff;
+  border: 1.5px solid var(--line);
+  border-radius: 10px;
+  outline: none;
+}
+.cloud-row input:focus, .cloud-row select:focus { border-color: var(--accent); }
+.cloud-hint { margin: 2px 0 8px; font-size: 11.5px; line-height: 1.6; color: var(--sub); }
+.cloud-err { min-height: 16px; font-size: 12px; color: #C0504D; margin-bottom: 6px; }
+.cloud-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.cloud-actions .mode-btn { padding: 7px 14px; font-size: 12.5px; }
 
 /* 更新提示条 */
 .update-tip {

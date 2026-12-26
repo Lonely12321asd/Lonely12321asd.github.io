@@ -661,6 +661,115 @@ function lightReply(text) {
   return pickOne(DEFAULT_RULES);
 }
 
+// ------------------------------ 云端 AI（手机端“什么都能答且秒回”的方案） ------------------------------
+// 手机本地算力有限，跑不动大模型；接入云端大模型后由云端算，手机只负责显示，
+// 通常 1～2 秒就开始出字。API Key 只保存在这台设备的浏览器本地（localStorage），不会写进网页代码。
+const CLOUD_CFG_KEY = 'wanfeng_cloud_cfg';
+const CLOUD_PROVIDERS = {
+  deepseek: { name: 'DeepSeek（推荐：便宜、中文共情好）', baseURL: 'https://api.deepseek.com', model: 'deepseek-chat' },
+  siliconflow: { name: '硅基流动 SiliconFlow', baseURL: 'https://api.siliconflow.cn/v1', model: 'Qwen/Qwen2.5-7B-Instruct' },
+  dashscope: { name: '阿里云百炼（通义千问）', baseURL: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus' },
+  moonshot: { name: '月之暗面 Kimi', baseURL: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-8k' },
+  custom: { name: '自定义（OpenAI 兼容接口）', baseURL: '', model: '' },
+};
+
+function cloudConfig() {
+  try {
+    const raw = localStorage.getItem(CLOUD_CFG_KEY);
+    if (!raw) return null;
+    const c = JSON.parse(raw);
+    if (!c || !c.enabled || !c.apiKey || !c.baseURL || !c.model) return null;
+    return c;
+  } catch { return null; }
+}
+function cloudEnabled() { return IS_MOBILE && !!cloudConfig(); }
+
+function buildCloudMessages(history, userText) {
+  const system = SYSTEM_PROMPT + `\n\n现在是${nowText()}。对方问你今天星期几、几号、现在几点时，直接按这个时间如实回答。` +
+    `\n不管对方问什么（情绪、生活、学习、常识、闲聊……）都要认真回答；回答自然口语、简短温暖，一般 1～3 句话，尽量不超过 120 字。`;
+  const recent = (history || []).slice(-8).map((m) => ({ role: m.role, content: trimText(m.content, 400) }));
+  return [{ role: 'system', content: system }, ...recent, { role: 'user', content: trimText(userText, 500) }];
+}
+
+function cloudErrText(status) {
+  if (status === 401 || status === 403) return 'API Key 不对或没有权限';
+  if (status === 402) return '账户余额不足';
+  if (status === 429) return '请求太频繁或额度用完了';
+  if (status >= 500) return '云端服务暂时不可用';
+  return `云端返回异常（HTTP ${status}）`;
+}
+
+// 流式请求云端 OpenAI 兼容接口：首字 6 秒没来就中止，避免让人干等
+async function cloudReply(userText, onToken) {
+  const cfg = cloudConfig();
+  if (!cfg) throw new Error('未配置云端 AI');
+  const messages = buildCloudMessages(history, userText);
+  const ctrl = new AbortController();
+  let firstTimer = setTimeout(() => ctrl.abort(), 6000);
+  const totalTimer = setTimeout(() => ctrl.abort(), 30000);
+  try {
+    const res = await fetch(cfg.baseURL.replace(/\/+$/, '') + '/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${cfg.apiKey}` },
+      signal: ctrl.signal,
+      body: JSON.stringify({
+        model: cfg.model,
+        messages,
+        stream: true,
+        temperature: 0.7,
+        max_tokens: 260,
+      }),
+    });
+    if (!res.ok) {
+      let detail = '';
+      try { detail = (await res.text()).slice(0, 200); } catch { /* 忽略 */ }
+      console.warn('cloud http error', res.status, detail);
+      throw new Error(cloudErrText(res.status));
+    }
+    const ctype = (res.headers.get('content-type') || '').toLowerCase();
+    // 有的兼容接口会忽略 stream 直接返回整段 JSON
+    if (!ctype.includes('text/event-stream') || !res.body) {
+      const data = await res.json();
+      const txt = data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content || '';
+      if (!txt.trim()) throw new Error('云端返回为空');
+      clearTimeout(firstTimer); clearTimeout(totalTimer);
+      try { onToken(txt); } catch { /* 忽略 */ }
+      return txt;
+    }
+    const reader = res.body.getReader();
+    const dec = new TextDecoder('utf-8');
+    let buf = '', full = '', first = false;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let idx;
+      while ((idx = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (!line.startsWith('data:')) continue;
+        const payload = line.slice(5).trim();
+        if (!payload || payload === '[DONE]') continue;
+        let piece = '';
+        try {
+          const j = JSON.parse(payload);
+          piece = (j && j.choices && j.choices[0] && j.choices[0].delta && j.choices[0].delta.content) || '';
+        } catch { continue; /* 半截行，等下一块 */ }
+        if (!piece) continue;
+        if (!first) { first = true; clearTimeout(firstTimer); }
+        full += piece;
+        try { onToken(piece); } catch { /* 忽略界面错误 */ }
+      }
+    }
+    clearTimeout(firstTimer); clearTimeout(totalTimer);
+    if (!full.trim()) throw new Error('云端没有返回内容');
+    return full;
+  } catch (e) {
+    clearTimeout(firstTimer); clearTimeout(totalTimer);
+    throw e;
+  }
+}
+
 function trimText(s, n) {
   const t = String(s || '');
   return t.length > n ? t.slice(0, n) + '…' : t;
@@ -727,29 +836,187 @@ const addGreeting = () => {
   appendMessage('bot', '嗨，我是晚风。\n不管今天发生了什么，这里都可以慢慢说，我在听。');
 };
 
-// 手机端模式提示卡：显示当前是极速模式还是本地 AI 模型，可一键切换（刷新后生效，选择会记住）
+// 手机端模式提示卡：显示当前是极速 / 云端 / 本地模型，可一键切换（选择会记住）
 function appendModeCard() {
   if (!IS_MOBILE) return;
-  const on = mobileModelEnabled();
+  const cloud = cloudEnabled();
+  const localOn = mobileModelEnabled();
   const row = document.createElement('div');
   row.className = 'mode-card';
   const txt = document.createElement('div');
   txt.className = 'mode-text';
-  txt.textContent = on
-    ? '🧠 本地 AI 模型已开启：回答更灵活，但首次要下载约 600MB，手机算力有限时会慢一些。'
-    : '⚡ 手机极速模式：内置安慰话术 + 字典词库，回复秒出、不卡顿、不占内存。';
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  btn.className = 'mode-btn';
-  btn.textContent = on ? '切回极速模式' : '开启本地 AI 模型';
-  btn.addEventListener('click', () => {
-    try { localStorage.setItem(MOBILE_MODEL_KEY, on ? 'off' : 'on'); } catch { /* 忽略 */ }
-    location.reload();
-  });
+  if (cloud) {
+    txt.textContent = '☁️ 云端 AI 已开启：任何问题都能回答，通常 1～2 秒开始出字；没网或超时会自动用内置话术秒回。对话会发送给你选择的 AI 服务商。';
+  } else if (localOn) {
+    txt.textContent = '🧠 本地 AI 模型已开启：回答更灵活，但首次要下载约 600MB，手机算力有限时会慢一些。';
+  } else {
+    txt.textContent = '⚡ 极速模式：内置安慰话术 + 字典词库，秒回不卡；想“什么问题都能答”，推荐接入云端 AI。';
+  }
+  const btns = document.createElement('div');
+  btns.className = 'mode-btns';
+  const mk = (label, cls, fn) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'mode-btn' + (cls ? ' ' + cls : '');
+    b.textContent = label;
+    b.addEventListener('click', fn);
+    return b;
+  };
+  if (cloud) {
+    btns.appendChild(mk('修改云端设置', '', openCloudPanel));
+    btns.appendChild(mk('切回极速模式', 'ghost', () => {
+      try { localStorage.removeItem(CLOUD_CFG_KEY); } catch { /* 忽略 */ }
+      location.reload();
+    }));
+  } else if (localOn) {
+    btns.appendChild(mk('☁️ 接入云端 AI（更推荐）', '', openCloudPanel));
+    btns.appendChild(mk('切回极速模式', 'ghost', () => {
+      try { localStorage.setItem(MOBILE_MODEL_KEY, 'off'); } catch { /* 忽略 */ }
+      location.reload();
+    }));
+  } else {
+    btns.appendChild(mk('☁️ 接入云端 AI（推荐）', '', openCloudPanel));
+    btns.appendChild(mk('开启本地模型（较慢）', 'ghost', () => {
+      try { localStorage.setItem(MOBILE_MODEL_KEY, 'on'); } catch { /* 忽略 */ }
+      location.reload();
+    }));
+  }
   row.appendChild(txt);
-  row.appendChild(btn);
+  row.appendChild(btns);
   chatEl.appendChild(row);
   scrollToBottom();
+}
+
+// 云端 AI 设置弹窗：选择服务商、填 API Key 和模型名（只存在本机浏览器里）
+function openCloudPanel() {
+  const old = document.querySelector('.cloud-mask');
+  if (old) old.remove();
+  const cur = cloudConfig();
+  const mask = document.createElement('div');
+  mask.className = 'cloud-mask';
+  const panel = document.createElement('div');
+  panel.className = 'cloud-panel';
+  panel.innerHTML = `
+    <h3>☁️ 接入云端 AI</h3>
+    <p class="cloud-desc">接上后手机不用算，任何问题都由云端大模型回答，通常 1～2 秒开始出字、不再卡顿；没网或超时会自动用内置话术秒回。<br>API Key 只保存在这台设备的浏览器里，不会写进网页代码，也不会出现在 GitHub 上。</p>
+    <div class="cloud-row">
+      <label for="cloud-provider">服务商</label>
+      <select id="cloud-provider"></select>
+    </div>
+    <div class="cloud-row">
+      <label for="cloud-key">API Key</label>
+      <input id="cloud-key" type="password" autocomplete="off" placeholder="粘贴你的 API Key（sk-... 开头）" />
+    </div>
+    <div class="cloud-row">
+      <label for="cloud-base">接口地址（Base URL）</label>
+      <input id="cloud-base" type="url" autocomplete="off" placeholder="https://api.deepseek.com" />
+    </div>
+    <div class="cloud-row">
+      <label for="cloud-model">模型名称</label>
+      <input id="cloud-model" type="text" autocomplete="off" placeholder="deepseek-chat" />
+    </div>
+    <p class="cloud-hint" id="cloud-howto"></p>
+    <div class="cloud-err" id="cloud-err"></div>
+    <div class="cloud-actions">
+      <button type="button" class="mode-btn" id="cloud-save">保存并启用</button>
+      <button type="button" class="mode-btn ghost" id="cloud-cancel">取消</button>
+      ${cur ? '<button type="button" class="mode-btn ghost" id="cloud-off">关闭云端（用极速模式）</button>' : ''}
+    </div>
+  `;
+  mask.appendChild(panel);
+  document.body.appendChild(mask);
+
+  const sel = panel.querySelector('#cloud-provider');
+  for (const [id, p] of Object.entries(CLOUD_PROVIDERS)) {
+    const o = document.createElement('option');
+    o.value = id;
+    o.textContent = p.name;
+    sel.appendChild(o);
+  }
+  const keyEl = panel.querySelector('#cloud-key');
+  const baseEl = panel.querySelector('#cloud-base');
+  const modelEl = panel.querySelector('#cloud-model');
+  const howEl = panel.querySelector('#cloud-howto');
+  const errEl = panel.querySelector('#cloud-err');
+
+  const fill = (pid) => {
+    const p = CLOUD_PROVIDERS[pid] || CLOUD_PROVIDERS.deepseek;
+    baseEl.value = p.baseURL;
+    modelEl.value = p.model;
+    if (pid === 'deepseek') howEl.textContent = '怎么获取：搜「DeepSeek 开放平台」→ 注册登录 → 左侧「API keys」→ 创建并复制（平台充值几块钱就能用很久）。';
+    else if (pid === 'siliconflow') howEl.textContent = '怎么获取：搜「硅基流动 SiliconFlow」→ 登录 → 左侧「API 密钥」→ 新建并复制。';
+    else if (pid === 'dashscope') howEl.textContent = '怎么获取：登录「阿里云百炼」控制台 → API-KEY 管理 → 创建并复制。';
+    else if (pid === 'moonshot') howEl.textContent = '怎么获取：登录「月之暗面 Kimi 开放平台」→ API Key 管理 → 新建并复制。';
+    else howEl.textContent = '自定义：填任意 OpenAI 兼容的接口地址（到 /v1 为止）和模型名，需该服务允许浏览器跨域访问。';
+  };
+  if (cur && CLOUD_PROVIDERS[cur.provider]) { sel.value = cur.provider; } else { sel.value = 'deepseek'; }
+  fill(sel.value);
+  if (cur) {
+    keyEl.value = cur.apiKey || '';
+    baseEl.value = cur.baseURL || baseEl.value;
+    modelEl.value = cur.model || modelEl.value;
+  }
+  sel.addEventListener('change', () => fill(sel.value));
+  panel.querySelector('#cloud-cancel').addEventListener('click', () => mask.remove());
+  mask.addEventListener('click', (ev) => { if (ev.target === mask) mask.remove(); });
+  const offBtn = panel.querySelector('#cloud-off');
+  if (offBtn) offBtn.addEventListener('click', () => {
+    try { localStorage.removeItem(CLOUD_CFG_KEY); } catch { /* 忽略 */ }
+    location.reload();
+  });
+  panel.querySelector('#cloud-save').addEventListener('click', () => {
+    const apiKey = keyEl.value.trim();
+    const baseURL = baseEl.value.trim();
+    const model = modelEl.value.trim();
+    const showErr = (m) => { errEl.textContent = m; };
+    if (!apiKey) return showErr('请先填写 API Key');
+    if (!/^https?:\/\//i.test(baseURL)) return showErr('接口地址要以 https:// 开头');
+    if (!model) return showErr('请填写模型名称');
+    try {
+      localStorage.setItem(CLOUD_CFG_KEY, JSON.stringify({ enabled: true, provider: sel.value, baseURL, model, apiKey }));
+    } catch { return showErr('保存失败：浏览器存储不可用'); }
+    location.reload();
+  });
+}
+
+// 云端 AI 流式回复：边收边显示；失败/超时立刻改用内置话术秒回，绝不让用户干等
+async function cloudSpeakReply(text, bubble, speakFn) {
+  let raw = '', previewing = false;
+  const onToken = (piece) => {
+    raw += piece;
+    const shown = raw.replace(/<think>[\s\S]*?<\/think>/g, '').replace(/<think>[\s\S]*/g, '');
+    if (!previewing) {
+      if (!shown.trim()) return;
+      previewing = true;
+      bubble.classList.remove('typing');
+      bubble.textContent = '';
+    }
+    bubble.textContent = shown;
+    scrollToBottom();
+  };
+  try {
+    const reply = await cloudReply(text, onToken);
+    const clean = (reply || '').replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+    if (!clean) throw new Error('云端返回为空');
+    bubble.classList.remove('typing');
+    bubble.textContent = clean;
+    scrollToBottom();
+    return clean;
+  } catch (e) {
+    console.warn('cloud reply failed', e);
+    bubble.classList.remove('typing');
+    bubble.textContent = '';
+    const fb = fallbackReply(text);
+    await speakFn(fb);
+    try {
+      const tip = document.createElement('div');
+      tip.className = 'cloud-warn';
+      const msg = e && e.name === 'AbortError' ? '等待超时' : String((e && e.message) || '连接失败');
+      tip.textContent = `☁️ 云端 AI 暂时不可用（${msg}），已先用内置话术秒回；点顶部提示卡可检查云端设置。`;
+      if (bubble.parentElement) bubble.parentElement.appendChild(tip);
+    } catch { /* 忽略 */ }
+    return fb;
+  }
 }
 
 function probeHost(host) {
@@ -847,10 +1114,15 @@ async function loadModel() {
     inputEl.disabled = false;
     sendBtn.disabled = false;
     inputEl.focus();
-    setStatus('极速模式 · 秒回', 'ready');
-    // 极速模式不下载模型，底部说明也换成对应的，避免误会
     const foot = document.querySelector('.foot-note');
-    if (foot) foot.textContent = '⚡ 手机极速模式：不下载大模型，内置安慰话术 + 字典词库秒回 · 对话不会上传到任何服务器';
+    if (cloudEnabled()) {
+      setStatus('云端 AI · 在线', 'ready');
+      if (foot) foot.textContent = '☁️ 云端 AI 模式：问题由你配置的 AI 服务商回答（对话会发送给它），API Key 只存在本机 · 超时自动秒回';
+    } else {
+      setStatus('极速模式 · 秒回', 'ready');
+      // 极速模式不下载模型，底部说明也换成对应的，避免误会
+      if (foot) foot.textContent = '⚡ 手机极速模式：不下载大模型，内置安慰话术 + 字典词库秒回 · 对话不会上传到任何服务器';
+    }
     return;
   }
   const bar = document.getElementById('load-bar');
@@ -1085,6 +1357,9 @@ async function handleSend() {
       await speak(follow);
     } else if (ruleHit) {
       await speak(ruleHit);
+    } else if (IS_MOBILE && cloudEnabled()) {
+      // 云端 AI 模式：流式秒回，任何问题都能答；超时/失败立刻用内置话术兜底
+      out = await cloudSpeakReply(text, bubble, speak);
     } else if (IS_MOBILE && !generator) {
       // 手机极速模式：不经过大模型，用内置接话直接秒回
       await speak(lightReply(text));
