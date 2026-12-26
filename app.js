@@ -1,5 +1,5 @@
 // 晚风 · 网页版 —— 在浏览器里本地运行 Qwen3-0.6B（transformers.js + WebGPU/WASM）
-import { pipeline, env } from './transformers.min.js';
+import { pipeline, env, TextStreamer } from './transformers.min.js';
 
 const MODEL_ID = 'onnx-community/Qwen3-0.6B-ONNX';
 const VENDOR_BASE = new URL('./', location.href).href;
@@ -12,6 +12,8 @@ env.backends.onnx.wasm.wasmPaths = VENDOR_BASE;
 // 模型缓存：transformers.js 会把下载过的模型文件存进浏览器 Cache Storage 的 "transformers-cache"（重启、更新版本都保留）
 const MODEL_CACHE_NAME = 'transformers-cache';
 const MODEL_HOST_KEY = 'wanfeng_model_host';
+// 手机端算力有限：输出更短一些、历史带少一点，减少每次等待
+const IS_MOBILE = /Android|iPhone|iPad|iPod|Mobile|HarmonyOS/i.test((typeof navigator !== 'undefined' && navigator.userAgent) || '');
 
 // 之前用的 Qwen2.5-0.5B-Instruct(q8) 太小、经常答非所问，换成 Qwen3-0.6B（同样 q8，回答明显更稳）
 const SYSTEM_PROMPT = `你是晚风，一个温柔、会倾听的好朋友，说话像平时聊天那样自然、口语化，一次回1到3句话。不要用客服腔，不要每句都用"我理解你现在"开头。
@@ -470,9 +472,16 @@ function fallbackReply(text) {
   return ruleReply(text) || DEFAULT_RULES[Math.floor(Math.random() * DEFAULT_RULES.length)];
 }
 
+function trimText(s, n) {
+  const t = String(s || '');
+  return t.length > n ? t.slice(0, n) + '…' : t;
+}
+
 function buildMessages(history, userText) {
   const system = SYSTEM_PROMPT + `\n\n现在是${nowText()}。对方问你今天星期几、几号、现在几点时，直接按这个时间如实回答。`;
-  return [{ role: 'system', content: system }, ...history.slice(-8), { role: 'user', content: userText }];
+  // 只带最近 2 轮对话，并限制单条长度：手机端 prompt 越短，每次回答越快、越不容易卡
+  const recent = history.slice(-4).map((m) => ({ role: m.role, content: trimText(m.content, 140) }));
+  return [{ role: 'system', content: system }, ...recent, { role: 'user', content: trimText(userText, 300) }];
 }
 
 // ------------------------------ DOM ------------------------------
@@ -724,17 +733,30 @@ async function generateReply(userText, options) {
   const messages = buildMessages(history, userText);
   if (!generator) return fallbackReply(userText);
   const opt = options || {};
-  // 自己套对话模板 + 调用 model.generate，只解码“新生成”的那部分 token（pipeline/TextStreamer 在对话模板下会串位）
+  // 自己套对话模板 + 调用 model.generate，只解码“新生成”的那部分 token
   const tk = generator.tokenizer;
   const prompt = tk.apply_chat_template(messages, { tokenize: false, add_generation_prompt: true, enable_thinking: false });
   const inputs = tk(prompt, { add_special_tokens: false, padding: true, truncation: true });
+  // 流式输出：每生成几个字就显示出来，用户能看到“在打字”，不会盯着“正在想…”干等
+  let streamer = null;
+  if (typeof opt.onToken === 'function') {
+    streamer = new TextStreamer(tk, {
+      skip_prompt: true,
+      skip_special_tokens: true,
+      callback_function: (piece) => {
+        if (piece) { try { opt.onToken(piece); } catch { /* 忽略界面刷新错误 */ } }
+      },
+    });
+  }
   const ids = await generator.model.generate({
     ...inputs,
-    max_new_tokens: opt.maxNewTokens || 110,
+    // 手机端限 64 个 token（约 2～3 句），电脑浏览器 90 个；答完就停，不用硬等满
+    max_new_tokens: opt.maxNewTokens || (IS_MOBILE ? 64 : 90),
     do_sample: true,
     temperature: opt.temperature ?? 0.6,
     top_p: 0.95,
     top_k: 20,
+    ...(streamer ? { streamer } : {}),
   });
   const arr = ids.tolist()[0];
   const inLen = inputs.input_ids.dims[inputs.input_ids.dims.length - 1];
@@ -801,17 +823,38 @@ async function handleSend() {
       const bare = (x) => (x || '').replace(/[\s，。！？,.!?~…、；;：:"'「」“”()（）]/g, '');
       const prevBot = [...history].reverse().find((m) => m.role === 'assistant');
       const prevText = prevBot ? prevBot.content : '';
-      let reply = await generateReply(text);
-      let clean = sanitizeReply(reply);
-      // 如果和上一句回复太像（小模型容易车轱辘话），换个温度再生成一次
-      if (clean && prevText && bigramSim(clean, prevText) > 0.7) {
-        reply = await generateReply(text, { temperature: 0.85 });
-        clean = sanitizeReply(reply);
-      }
+      // 先让“晚风正在想怎么回你…”这一帧画出来，再开始算，避免一点发送界面就像卡死
+      await new Promise((r) => { let done = false; const fin = () => { if (!done) { done = true; r(); } }; requestAnimationFrame(fin); setTimeout(fin, 60); });
+      // 边生成边显示，手机端也能看到回复一个字一个字出来
+      let rawStream = '';
+      let previewing = false;
+      const onToken = (piece) => {
+        rawStream += piece;
+        let shown = rawStream.replace(/<think>[\s\S]*?<\/think>/g, '').replace(/<think>[\s\S]*/g, '');
+        if (!previewing) {
+          if (!shown.trim()) return;
+          previewing = true;
+          bubble.classList.remove('typing');
+          bubble.textContent = '';
+        }
+        bubble.textContent = shown;
+        scrollToBottom();
+      };
+      const reply = await generateReply(text, { onToken });
+      bubble.classList.remove('typing');
+      const clean = sanitizeReply(reply);
       const echoed = !!(bare(clean) && (bare(text).includes(bare(clean)) || bare(clean).includes(bare(text))));
       const repeat = !!(clean && prevText && bigramSim(clean, prevText) > 0.78);
-      const finalText = clean && !isDegenerate(clean) && !echoed && !repeat ? clean : fallbackReply(text);
-      await speak(finalText);
+      const ok = clean && !isDegenerate(clean) && !echoed && !repeat;
+      if (ok) {
+        // 流式已经显示过，直接定格成最终文本，不再二次逐字重播；文字太长就截到 3 句
+        out = clean;
+        bubble.textContent = clean;
+        scrollToBottom();
+      } else {
+        // 不重复生成第二次（避免等待直接翻倍），直接换内置兜底话术
+        await speak(fallbackReply(text));
+      }
     }
   } catch (e) {
     console.error(e);
