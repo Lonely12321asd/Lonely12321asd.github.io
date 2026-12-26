@@ -15,6 +15,152 @@ const MODEL_HOST_KEY = 'wanfeng_model_host';
 // 手机端算力有限：输出更短一些、历史带少一点，减少每次等待
 const IS_MOBILE = /Android|iPhone|iPad|iPod|Mobile|HarmonyOS/i.test((typeof navigator !== 'undefined' && navigator.userAgent) || '');
 
+// ------------------------------ 模型下载：多线路 + 断线续传 ------------------------------
+const MODEL_HOSTS = ['https://hf-mirror.com', 'https://huggingface.co'];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// 留一份原生 fetch：探测线路时不走下面的重试包装
+const nativeFetch = globalThis.fetch.bind(globalThis);
+const isModelFileUrl = (u) => {
+  try {
+    const x = new URL(u, location.href);
+    return x.pathname.includes(`/${MODEL_ID}/resolve/`);
+  } catch { return false; }
+};
+
+// 给模型文件下载加“断线自动续传”：手机切网、锁屏、信号差导致下载中断时，
+// 用 Range 请求从已经下到的字节处接着下载，而不是把整个 600MB 从头再来。
+function fetchModelWithResume(url, init = {}) {
+  const userSignal = init.signal || null;
+  const STALL_MS = 45000;
+  return new Promise((resolve, reject) => {
+    if (userSignal && userSignal.aborted) { reject(new DOMException('Aborted', 'AbortError')); return; }
+    let received = 0;          // 已经拿到的字节数
+    let resumesLeft = 10;      // 断流续传机会
+    let startTries = 0;        // 开头就连不上时的重试次数
+    let activeCtrl = null;
+    let currentReader = null;
+
+    const connect = async (useRange) => {
+      const ctrl = new AbortController();
+      activeCtrl = ctrl;
+      const headers = new Headers(init.headers || {});
+      if (useRange && received > 0) headers.set('Range', `bytes=${received}-`);
+      const timer = setTimeout(() => ctrl.abort(), STALL_MS);
+      try {
+        return await nativeFetch(url, { ...init, headers, signal: ctrl.signal });
+      } finally { clearTimeout(timer); }
+    };
+
+    const pump = async (firstRes, controller) => {
+      let res = firstRes;
+      while (true) {
+        const clen = Number(res.headers.get('Content-Length') || 0);
+        const expected = clen > 0 ? received + clen : 0;
+        if (!res.body) { try { controller.close(); } catch { /* 忽略 */ } return; }
+        const reader = res.body.getReader();
+        currentReader = reader;
+        let timer = 0;
+        try {
+          while (true) {
+            const chunk = await Promise.race([
+              reader.read(),
+              new Promise((_, rej) => {
+                timer = setTimeout(() => {
+                  try { activeCtrl?.abort(); } catch { /* 忽略 */ }
+                  rej(new Error('下载停滞超时'));
+                }, STALL_MS);
+              }),
+            ]);
+            clearTimeout(timer);
+            if (chunk.done) {
+              // 有的代理会“提前正常结束”但字节数不够，按断流处理
+              if (expected > 0 && received < expected) throw new Error('下载不完整');
+              try { controller.close(); } catch { /* 忽略 */ }
+              return;
+            }
+            received += chunk.value.byteLength;
+            controller.enqueue(chunk.value);
+          }
+        } catch (err) {
+          clearTimeout(timer);
+          try { await reader.cancel(err); } catch { /* 忽略 */ }
+          if (userSignal && userSignal.aborted) { try { controller.error(err); } catch { /* 忽略 */ } return; }
+          if (resumesLeft-- <= 0) { try { controller.error(err); } catch { /* 忽略 */ } return; }
+          await sleep(800);
+          // 重新连接，带 Range 从 received 处接着下
+          while (true) {
+            let r2 = null;
+            try {
+              r2 = await connect(true);
+            } catch (e2) {
+              if (resumesLeft-- > 0) { await sleep(1500); continue; }
+              try { controller.error(e2); } catch { /* 忽略 */ }
+              return;
+            }
+            if (!r2.ok) {
+              try { await r2.body?.cancel(); } catch { /* 忽略 */ }
+              if ((r2.status === 429 || r2.status >= 500) && resumesLeft-- > 0) { await sleep(1500); continue; }
+              try { controller.error(new Error(`HTTP ${r2.status}`)); } catch { /* 忽略 */ }
+              return;
+            }
+            if (r2.status !== 206) {
+              // 这个线路不支持断点续传：只能让上层重新整份下载
+              try { await r2.body?.cancel(); } catch { /* 忽略 */ }
+              try { controller.error(new Error('该线路不支持断点续传')); } catch { /* 忽略 */ }
+              return;
+            }
+            const cr = r2.headers.get('Content-Range') || '';
+            const m = cr.match(/bytes\s+(\d+)-/);
+            if (m && Number(m[1]) === received) { res = r2; break; }
+            try { await r2.body?.cancel(); } catch { /* 忽略 */ }
+            if (resumesLeft-- > 0) { await sleep(800); continue; }
+            try { controller.error(new Error('断点位置不一致')); } catch { /* 忽略 */ }
+            return;
+          }
+        }
+      }
+    };
+
+    (async () => {
+      let first = null;
+      while (true) {
+        try {
+          first = await connect(false);
+        } catch (e) {
+          if (userSignal && userSignal.aborted) { reject(new DOMException('Aborted', 'AbortError')); return; }
+          if (startTries++ < 3) { await sleep(900 * startTries); continue; }
+          reject(e); return;
+        }
+        if (!first.ok) {
+          if ((first.status === 429 || first.status >= 500) && startTries++ < 3) {
+            try { await first.body?.cancel(); } catch { /* 忽略 */ }
+            await sleep(1400 * startTries);
+            continue;
+          }
+          resolve(first); // 404 等状态码原样交给 transformers.js 处理
+          return;
+        }
+        break;
+      }
+      const headers = new Headers(first.headers);
+      // 浏览器已自动解压的响应，不能把压缩前的长度/编码头带过去
+      if (headers.has('content-encoding')) { headers.delete('content-encoding'); headers.delete('content-length'); }
+      const stream = new ReadableStream({
+        start(controller) { pump(first, controller); },
+        cancel(reason) { try { currentReader?.cancel(reason); } catch { /* 忽略 */ } },
+      });
+      resolve(new Response(stream, { status: 200, statusText: 'OK', headers }));
+    })();
+  });
+}
+
+// 只拦截模型仓库的文件请求；其他请求（页面、字典、库）完全不受影响
+globalThis.fetch = function patchedFetch(input, init) {
+  const url = typeof input === 'string' ? input : (input && input.url) || '';
+  if (isModelFileUrl(url)) return fetchModelWithResume(url, init || {});
+  return nativeFetch(input, init);
+};
+
 // 之前用的 Qwen2.5-0.5B-Instruct(q8) 太小、经常答非所问，换成 Qwen3-0.6B（同样 q8，回答明显更稳）
 const SYSTEM_PROMPT = `你是晚风，一个温柔、会倾听的好朋友，说话像平时聊天那样自然、口语化，一次回1到3句话。不要用客服腔，不要每句都用"我理解你现在"开头。
 对方心情不好时，先顺着他的话接住他的情绪，说出他可能有多委屈、多难受，再轻轻陪他一句。不讲道理，不给建议，不喊口号，不说"想开点""别想太多""你应该"。
@@ -540,40 +686,65 @@ const addGreeting = () => {
 
 function probeHost(host) {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 3500);
-  return fetch(`${host}/${MODEL_ID}/resolve/main/config.json`, { method: 'HEAD', signal: ctrl.signal })
-    .then((r) => r.ok)
-    .catch(() => false)
+  const timer = setTimeout(() => ctrl.abort(), 6000);
+  const t0 = performance.now();
+  return nativeFetch(`${host}/${MODEL_ID}/resolve/main/config.json`, { cache: 'no-store', signal: ctrl.signal })
+    .then(async (r) => {
+      try { await r.body?.cancel(); } catch { /* 忽略 */ }
+      return r.ok ? Math.round(performance.now() - t0) : -1;
+    })
+    .catch(() => -1)
     .finally(() => clearTimeout(timer));
 }
 
-// 看看本机是否已经保存过模型文件；如果有，返回上次用的下载源
-// （保持模型 URL 一致才能命中本机缓存，不会重新下载 600MB）
-async function detectCachedModelHost() {
-  if (typeof caches === 'undefined') return '';
+// 看看本机缓存里模型保存到哪一步了：
+// - complete=true 说明大文件 model_quantized.onnx 已经完整下载并缓存好，打开时不用再联网下载
+// - complete=false 说明只有部分小文件（上次下载到一半断了），不能当成“已部署”
+// （保持模型 URL 一致才能命中本机缓存，所以还要把上次用的下载源带回来）
+async function detectCachedModel() {
+  const out = { host: '', complete: false, hasAny: false };
+  if (typeof caches === 'undefined') return out;
   try {
-    if (!(await caches.has(MODEL_CACHE_NAME))) return '';
+    if (!(await caches.has(MODEL_CACHE_NAME))) return out;
     const cache = await caches.open(MODEL_CACHE_NAME);
-    const keys = await cache.keys();
-    const hit = keys.find((r) => r.url.includes(`/${MODEL_ID}/`));
-    if (!hit) return '';
-    return new URL(hit.url).origin;
-  } catch { return ''; }
+    const keys = (await cache.keys()).map((r) => r.url).filter((u) => u.includes(`/${MODEL_ID}/`));
+    if (!keys.length) return out;
+    out.hasAny = true;
+    // 优先以“大模型文件”所在的源为准（它完整存在才说明模型真的下好了）
+    const onnxKey = keys.find((u) => /\/onnx\/model[^/]*\.onnx(\?|$)/.test(u));
+    out.host = new URL(onnxKey || keys[0]).origin;
+    const hasConfig = keys.some((u) => /\/config\.json(\?|$)/.test(u));
+    const hasTok = keys.some((u) => /\/tokenizer\.json(\?|$)/.test(u));
+    out.complete = !!onnxKey && hasConfig && hasTok;
+    return out;
+  } catch { return out; }
 }
 
-async function pickRemoteHost(cachedHost) {
-  // 国内优先镜像，能直连 HuggingFace 就用官方源
-  const hosts = ['https://huggingface.co', 'https://hf-mirror.com'];
-  // 1) 本机已经存过模型：沿用上次的源，直接命中本机缓存
-  if (cachedHost && hosts.includes(cachedHost)) return cachedHost;
-  // 2) 否则沿用上次记录成功的源
+// 选出这一轮要依次尝试的下载线路（全部探一遍，能连上的按速度排前面，连不上的放最后兜底）
+async function pickRemoteHosts(info) {
+  const probed = await Promise.all(MODEL_HOSTS.map(async (h) => ({ h, ms: await probeHost(h) })));
+  const reachable = probed.filter((x) => x.ms >= 0).sort((a, b) => a.ms - b.ms).map((x) => x.h);
   let saved = '';
   try { saved = localStorage.getItem(MODEL_HOST_KEY) || ''; } catch { /* 忽略 */ }
-  if (saved && hosts.includes(saved) && (await probeHost(saved))) return saved;
-  if (await Promise.race([probeHost('https://huggingface.co'), new Promise((r) => setTimeout(() => r(false), 3800))])) {
-    return 'https://huggingface.co';
+  const order = [];
+  const push = (h) => { if (h && MODEL_HOSTS.includes(h) && !order.includes(h)) order.push(h); };
+  if (info.host) {
+    if (info.complete) {
+      // 模型已在本机：优先原下载源，直接命中缓存，不联网下载
+      push(info.host);
+    } else if (reachable.includes(info.host)) {
+      // 上次下到一半：原下载源还连得上就继续，剩下没下完的会接着补
+      push(info.host);
+    }
   }
-  return 'https://hf-mirror.com';
+  if (saved && reachable.includes(saved)) push(saved);
+  reachable.forEach(push);
+  MODEL_HOSTS.forEach(push);
+  return { order, reachable };
+}
+
+function hostLabel(host) {
+  return host.includes('hf-mirror') ? '国内镜像 hf-mirror.com' : 'HuggingFace 官方源';
 }
 
 function setupProgress(fromCache) {
@@ -601,57 +772,68 @@ async function loadModel() {
   setStatus('正在准备…', '');
   const bar = document.getElementById('load-bar');
   const msg = document.getElementById('load-msg');
+  const tried = [];
   try {
     // 请浏览器把模型缓存标记为“持久保存”，避免这 600MB 被系统当成临时文件清掉
     if (navigator.storage && navigator.storage.persist) {
       try { await navigator.storage.persist(); } catch { /* 忽略 */ }
     }
-    const cachedHost = await detectCachedModelHost();
-    const fromCache = !!cachedHost;
+    const info = await detectCachedModel();
+    const fromCache = info.complete;
     if (msg) {
-      msg.textContent = fromCache
-        ? '已检测到本机保存的模型，正在直接加载（不会重新下载）…'
-        : '首次部署：正在把约 600MB 的模型下载并保存到你本机，只需这一次；以后打开、更新都不用重新下载。';
+      if (fromCache) {
+        msg.textContent = '已检测到本机保存的完整模型，正在直接加载（不会重新下载）…';
+      } else if (info.hasAny) {
+        msg.textContent = '检测到上次模型只下载了一部分，正在接着把剩下的补完（已下好的不会重下）…';
+      } else {
+        msg.textContent = '首次部署：正在把约 600MB 的模型下载并保存到你本机，只需这一次；以后打开、更新都不用重新下载。';
+      }
     }
-    const host = await pickRemoteHost(cachedHost);
-    env.remoteHost = host;
-    try { localStorage.setItem(MODEL_HOST_KEY, host); } catch { /* 忽略 */ }
-    const hasGPU = typeof navigator !== 'undefined' && 'gpu' in navigator;
-    // 小模型 q4f16 量化质量太差（容易胡言乱语），统一用 q8：精度够，CPU/WASM 也跑得动
-    const attempts = [{ device: 'wasm', dtype: 'q8' }];
-    void hasGPU;
+    // 自动挑线路：本机已有完整模型就沿原来源（直接读缓存）；
+    // 否则把所有线路都探一遍，哪条能连上、哪条快就用哪条，失败自动换下一条
+    const { order: hosts, reachable } = await pickRemoteHosts(info);
     let lastErr = null;
-    for (const opt of attempts) {
+    let loadedHost = '';
+    for (const host of hosts) {
+      env.remoteHost = host;
+      const useCache = fromCache && host === info.host;
+      if (msg) {
+        msg.textContent = useCache
+          ? `正在从本机缓存加载模型（${hostLabel(host)}）…`
+          : `正在${info.hasAny ? '继续' : ''}下载模型：${hostLabel(host)}${reachable.includes(host) ? '' : '（线路探测未通过，仍尝试一次）'}…`;
+      }
       try {
-        if (msg) {
-          msg.textContent = fromCache
-            ? '正在从本机缓存加载模型（CPU 模式）…'
-            : `正在准备模型（${opt.device === 'webgpu' ? 'WebGPU 加速' : 'CPU 模式'}）…`;
-        }
         generator = await pipeline('text-generation', MODEL_ID, {
-          dtype: opt.dtype,
-          device: opt.device,
-          progress_callback: setupProgress(fromCache),
+          dtype: 'q8',
+          device: 'wasm',
+          progress_callback: setupProgress(useCache),
         });
+        loadedHost = host;
         break;
       } catch (e) {
         lastErr = e;
-        console.warn('load attempt failed', opt, e);
+        tried.push(host);
+        console.warn('load attempt failed on', host, e);
       }
     }
     if (!generator) throw lastErr || new Error('模型加载失败');
+    try { localStorage.setItem(MODEL_HOST_KEY, loadedHost); } catch { /* 忽略 */ }
     loadingCard.remove();
     addGreeting();
     inputEl.disabled = false;
     sendBtn.disabled = false;
     inputEl.focus();
-    setStatus(fromCache ? '本地模型已就绪 · 已保存在本机（无需重新下载）' : '本地模型已就绪 · 已保存到本机', 'ready');
+    const cachedNow = fromCache && loadedHost === info.host;
+    setStatus(cachedNow ? '本地模型已就绪 · 已保存在本机（无需重新下载）' : '本地模型已就绪 · 已保存到本机', 'ready');
   } catch (e) {
     console.error(e);
     setStatus('模型加载失败', 'error');
     if (bar) bar.parentElement.style.display = 'none';
+    const triedText = tried.length ? `已尝试线路：${[...new Set(tried)].map(hostLabel).join('、')}。` : '';
     if (msg) {
-      msg.innerHTML = `没能把模型加载下来：${String(e && e.message ? e.message : e).replace(/</g, '&lt;')}<br>可以检查一下网络（是否连得上 huggingface.co 或 hf-mirror.com），或者换 Chrome / Edge 再试一次。`;
+      msg.innerHTML = `没能把模型加载下来：${String(e && e.message ? e.message : e).replace(/</g, '&lt;')}<br>` +
+        `${triedText}常见原因：网络暂时断开，或手机剩余存储空间不足（模型需要约 700MB）。已下载的部分会保留，点下面「重新加载」会从断点接着下。<br>` +
+        `如果一直失败，可以换 Chrome / Edge 浏览器，或连 WiFi 后再点重新加载。`;
     }
     if (!document.getElementById('retry-btn')) {
       const btn = document.createElement('button');
