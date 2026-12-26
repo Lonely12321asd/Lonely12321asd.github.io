@@ -13,7 +13,7 @@
   <meta name="apple-mobile-web-app-title" content="晚风" />
   <link rel="icon" href="./favicon.ico" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
-  <link rel="stylesheet" href="./style.css" />
+  <link rel="stylesheet" href="./style.css?v=25" />
   <script>
     // 手机版：注册 Service Worker，让浏览器可以把晚风“安装”到主屏幕（PWA），断网也能打开界面
     if ('serviceWorker' in navigator) {
@@ -31,15 +31,19 @@
         <h1>晚风</h1>
         <div class="status"><span class="dot" id="dot"></span><span id="status-text">正在准备…</span></div>
       </div>
-      <button id="install-btn" class="install-btn" hidden>⬇ 安装到桌面</button>
+      <div class="header-actions">
+        <button id="install-btn" class="install-btn" hidden>⬇ 安装到桌面</button>
+        <!-- 手机端专用：Android 安装包入口放右上角，不挡聊天视野；电脑端和电脑网页版隐藏 -->
+        <a id="android-top-btn" class="android-top-btn" href="./Wanfeng-Android.apk" download aria-label="下载手机版安装包（Android）">📱 手机版安装包</a>
+      </div>
     </header>
 
     <main id="chat" aria-live="polite"></main>
 
     <footer>
       <div class="desktop-row">
-        <a class="desktop-btn" href="./Wanfeng-Setup.exe" download>⬇ 下载 Windows 桌面版安装包</a>
-        <a class="desktop-btn" href="./Wanfeng-Android.apk" download>📱 下载手机版安装包（Android）</a>
+        <a class="desktop-btn win-footer-btn" href="./Wanfeng-Setup.exe" download>⬇ 下载 Windows 桌面版安装包</a>
+        <a class="desktop-btn android-footer-btn" href="./Wanfeng-Android.apk" download>📱 下载手机版安装包（Android）</a>
         <span class="desktop-hint">安卓直接装 APK；iPhone 用 Safari 打开本页 → 分享 → 添加到主屏幕</span>
       </div>
       <div class="input-row">
