@@ -9,6 +9,10 @@ env.allowLocalModels = false;
 env.useBrowserCache = true;
 env.backends.onnx.wasm.wasmPaths = VENDOR_BASE;
 
+// 模型缓存：transformers.js 会把下载过的模型文件存进浏览器 Cache Storage 的 "transformers-cache"（重启、更新版本都保留）
+const MODEL_CACHE_NAME = 'transformers-cache';
+const MODEL_HOST_KEY = 'wanfeng_model_host';
+
 // 之前用的 Qwen2.5-0.5B-Instruct(q8) 太小、经常答非所问，换成 Qwen3-0.6B（同样 q8，回答明显更稳）
 const SYSTEM_PROMPT = `你是晚风，一个温柔、会倾听的好朋友，说话像平时聊天那样自然、口语化，一次回1到3句话。不要用客服腔，不要每句都用"我理解你现在"开头。
 对方心情不好时，先顺着他的话接住他的情绪，说出他可能有多委屈、多难受，再轻轻陪他一句。不讲道理，不给建议，不喊口号，不说"想开点""别想太多""你应该"。
@@ -516,7 +520,7 @@ const loadingCard = document.createElement('div');
 loadingCard.className = 'loading-card';
 loadingCard.innerHTML = `
   <h3>正在准备晚风…</h3>
-  <div id="load-msg">首次打开需要下载约 600MB 的模型文件（之后会缓存在你的浏览器里，再打开就很快）。</div>
+  <div id="load-msg">首次打开会把约 600MB 的模型下载并保存到你的手机/电脑本机（只需一次）；以后打开和版本更新都不会重新下载。</div>
   <div class="bar"><i id="load-bar"></i></div>
   <div class="hint" id="load-hint">下载完成后会在你本机的显卡/CPU 上运行，对话不会上传。</div>
 `;
@@ -525,23 +529,45 @@ const addGreeting = () => {
   appendMessage('bot', '嗨，我是晚风。\n不管今天发生了什么，这里都可以慢慢说，我在听。');
 };
 
-async function pickRemoteHost() {
+function probeHost(host) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 3500);
+  return fetch(`${host}/${MODEL_ID}/resolve/main/config.json`, { method: 'HEAD', signal: ctrl.signal })
+    .then((r) => r.ok)
+    .catch(() => false)
+    .finally(() => clearTimeout(timer));
+}
+
+// 看看本机是否已经保存过模型文件；如果有，返回上次用的下载源
+// （保持模型 URL 一致才能命中本机缓存，不会重新下载 600MB）
+async function detectCachedModelHost() {
+  if (typeof caches === 'undefined') return '';
+  try {
+    if (!(await caches.has(MODEL_CACHE_NAME))) return '';
+    const cache = await caches.open(MODEL_CACHE_NAME);
+    const keys = await cache.keys();
+    const hit = keys.find((r) => r.url.includes(`/${MODEL_ID}/`));
+    if (!hit) return '';
+    return new URL(hit.url).origin;
+  } catch { return ''; }
+}
+
+async function pickRemoteHost(cachedHost) {
   // 国内优先镜像，能直连 HuggingFace 就用官方源
-  const probe = async (host) => {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 3500);
-    try {
-      const r = await fetch(`${host}/${MODEL_ID}/resolve/main/config.json`, { method: 'HEAD', signal: ctrl.signal });
-      return r.ok;
-    } catch { return false; } finally { clearTimeout(timer); }
-  };
-  if (await Promise.race([probe('https://huggingface.co'), new Promise((r) => setTimeout(() => r(false), 3800))])) {
+  const hosts = ['https://huggingface.co', 'https://hf-mirror.com'];
+  // 1) 本机已经存过模型：沿用上次的源，直接命中本机缓存
+  if (cachedHost && hosts.includes(cachedHost)) return cachedHost;
+  // 2) 否则沿用上次记录成功的源
+  let saved = '';
+  try { saved = localStorage.getItem(MODEL_HOST_KEY) || ''; } catch { /* 忽略 */ }
+  if (saved && hosts.includes(saved) && (await probeHost(saved))) return saved;
+  if (await Promise.race([probeHost('https://huggingface.co'), new Promise((r) => setTimeout(() => r(false), 3800))])) {
     return 'https://huggingface.co';
   }
   return 'https://hf-mirror.com';
 }
 
-function setupProgress() {
+function setupProgress(fromCache) {
   const files = new Map();
   return (p) => {
     if (p.status === 'progress' && p.total) {
@@ -552,10 +578,12 @@ function setupProgress() {
       const bar = document.getElementById('load-bar');
       if (bar) bar.style.width = `${pct}%`;
       const msg = document.getElementById('load-msg');
-      if (msg) msg.textContent = `正在下载模型文件… ${pct}%（${(total / 1048576).toFixed(0)}MB）`;
-      setStatus(`正在下载模型 ${pct}%`, '');
-    } else if (p.status === 'ready') {
-      // 单个文件就绪，忽略
+      if (msg) {
+        msg.textContent = fromCache
+          ? `正在从本机读取模型… ${pct}%`
+          : `首次部署：正在下载并保存模型到本机… ${pct}%（约 ${(total / 1048576).toFixed(0)}MB，只需一次）`;
+      }
+      setStatus(fromCache ? '正在读取本机模型…' : `首次下载模型 ${pct}%`, '');
     }
   };
 }
@@ -565,8 +593,20 @@ async function loadModel() {
   const bar = document.getElementById('load-bar');
   const msg = document.getElementById('load-msg');
   try {
-    const host = await pickRemoteHost();
+    // 请浏览器把模型缓存标记为“持久保存”，避免这 600MB 被系统当成临时文件清掉
+    if (navigator.storage && navigator.storage.persist) {
+      try { await navigator.storage.persist(); } catch { /* 忽略 */ }
+    }
+    const cachedHost = await detectCachedModelHost();
+    const fromCache = !!cachedHost;
+    if (msg) {
+      msg.textContent = fromCache
+        ? '已检测到本机保存的模型，正在直接加载（不会重新下载）…'
+        : '首次部署：正在把约 600MB 的模型下载并保存到你本机，只需这一次；以后打开、更新都不用重新下载。';
+    }
+    const host = await pickRemoteHost(cachedHost);
     env.remoteHost = host;
+    try { localStorage.setItem(MODEL_HOST_KEY, host); } catch { /* 忽略 */ }
     const hasGPU = typeof navigator !== 'undefined' && 'gpu' in navigator;
     // 小模型 q4f16 量化质量太差（容易胡言乱语），统一用 q8：精度够，CPU/WASM 也跑得动
     const attempts = [{ device: 'wasm', dtype: 'q8' }];
@@ -574,11 +614,15 @@ async function loadModel() {
     let lastErr = null;
     for (const opt of attempts) {
       try {
-        if (msg) msg.textContent = `正在准备模型（${opt.device === 'webgpu' ? 'WebGPU 加速' : 'CPU 模式'}）…`;
+        if (msg) {
+          msg.textContent = fromCache
+            ? '正在从本机缓存加载模型（CPU 模式）…'
+            : `正在准备模型（${opt.device === 'webgpu' ? 'WebGPU 加速' : 'CPU 模式'}）…`;
+        }
         generator = await pipeline('text-generation', MODEL_ID, {
           dtype: opt.dtype,
           device: opt.device,
-          progress_callback: setupProgress(),
+          progress_callback: setupProgress(fromCache),
         });
         break;
       } catch (e) {
@@ -592,7 +636,7 @@ async function loadModel() {
     inputEl.disabled = false;
     sendBtn.disabled = false;
     inputEl.focus();
-    setStatus('本地模型已就绪 · 在你的浏览器里运行', 'ready');
+    setStatus(fromCache ? '本地模型已就绪 · 已保存在本机（无需重新下载）' : '本地模型已就绪 · 已保存到本机', 'ready');
   } catch (e) {
     console.error(e);
     setStatus('模型加载失败', 'error');
@@ -808,6 +852,56 @@ inputEl.addEventListener('keydown', (e) => {
   }
 });
 sendBtn.addEventListener('click', handleSend);
+
+// ------------------------------ 安装到桌面 / 版本更新提示 ------------------------------
+const installBtn = document.getElementById('install-btn');
+let deferredInstallPrompt = null;
+const isStandalone = () =>
+  (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone === true;
+
+function showUpdateTip(text) {
+  if (document.getElementById('update-tip')) return;
+  const tip = document.createElement('div');
+  tip.id = 'update-tip';
+  tip.className = 'update-tip';
+  tip.textContent = text;
+  const appEl = document.querySelector('.app');
+  if (appEl) appEl.appendChild(tip);
+  setTimeout(() => { tip.remove(); }, 6000);
+}
+
+if (installBtn && isStandalone()) installBtn.hidden = true;
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredInstallPrompt = e;
+  if (installBtn && !isStandalone()) installBtn.hidden = false;
+});
+if (installBtn) {
+  installBtn.addEventListener('click', async () => {
+    if (!deferredInstallPrompt) return;
+    try {
+      deferredInstallPrompt.prompt();
+      await deferredInstallPrompt.userChoice;
+    } catch { /* 忽略 */ }
+    deferredInstallPrompt = null;
+    installBtn.hidden = true;
+  });
+}
+window.addEventListener('appinstalled', () => {
+  deferredInstallPrompt = null;
+  if (installBtn) installBtn.hidden = true;
+});
+
+// 新版本接管时只提示一声：模型和字典都还在本机，不用重新下载
+if ('serviceWorker' in navigator) {
+  const hadController = !!navigator.serviceWorker.controller;
+  let tipShown = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || tipShown) return;
+    tipShown = true;
+    showUpdateTip('已更新到新版本（模型和字典都保留在本机，无需重新下载）');
+  });
+}
 
 // 开跑
 ensureZiDict().catch(() => {});  // 后台预加载汉字字典，供名字解读兜底

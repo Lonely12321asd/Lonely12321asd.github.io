@@ -18,7 +18,7 @@
     // 手机版：注册 Service Worker，让浏览器可以把晚风“安装”到主屏幕（PWA），断网也能打开界面
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', function () {
-        navigator.serviceWorker.register('./sw.js').catch(function () {});
+        navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).catch(function () {});
       });
     }
   </script>
@@ -31,6 +31,7 @@
         <h1>晚风</h1>
         <div class="status"><span class="dot" id="dot"></span><span id="status-text">正在准备…</span></div>
       </div>
+      <button id="install-btn" class="install-btn" hidden>⬇ 安装到桌面</button>
     </header>
 
     <main id="chat" aria-live="polite"></main>
@@ -45,10 +46,10 @@
         <textarea id="input" rows="1" placeholder="想说什么都可以，慢慢说…" disabled></textarea>
         <button id="send" disabled>发送</button>
       </div>
-      <div class="foot-note">模型在你的浏览器里本地运行 · 对话不会上传到任何服务器</div>
+      <div class="foot-note">模型在你的浏览器里本地运行 · 对话不会上传到任何服务器<br>首次打开会把模型保存到本机（只需一次），以后打开和更新都不用重新下载</div>
     </footer>
   </div>
 
-  <script type="module" src="./app.js?v=21"></script>
+  <script type="module" src="./app.js?v=22"></script>
 </body>
 </html>

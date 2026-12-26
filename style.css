@@ -316,3 +316,37 @@ button#send:disabled { opacity: 0.5; cursor: not-allowed; }
 .desktop-btn:hover { background: var(--accent); color: #fff; }
 
 .desktop-hint { font-size: 11px; color: var(--sub); }
+/* 安装到桌面按钮（PWA） */
+.install-btn {
+  margin-left: auto;
+  flex-shrink: 0;
+  border: 1px solid var(--accent);
+  background: rgba(255, 255, 255, 0.78);
+  color: var(--text);
+  font-size: 12px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  font-family: inherit;
+}
+.install-btn:hover { background: #fff; }
+.install-btn[hidden] { display: none; }
+
+/* 更新提示条 */
+.update-tip {
+  position: absolute;
+  left: 50%;
+  top: 68px;
+  transform: translateX(-50%);
+  background: rgba(61, 58, 54, 0.9);
+  color: #fff;
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 8px 14px;
+  border-radius: 14px;
+  z-index: 20;
+  max-width: 90%;
+  text-align: center;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+}
