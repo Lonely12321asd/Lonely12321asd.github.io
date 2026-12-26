@@ -1,10 +1,11 @@
 // 晚风 · Service Worker：缓存界面静态文件，让“添加到主屏幕”后断网也能打开界面
-const CACHE = 'wanfeng-shell-v5';
+const CACHE = 'wanfeng-shell-v6';
 const ASSETS = [
   './',
   './index.html',
   './style.css',
   './app.js',
+  './dict_zi.json',
   './transformers.min.js',
   './ort-wasm-simd-threaded.jsep.mjs',
   './ort-wasm-simd-threaded.jsep.wasm',
