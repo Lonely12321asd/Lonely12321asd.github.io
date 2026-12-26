@@ -6,18 +6,19 @@
 
 ## 这是什么
 
-- **网页版**（仓库根目录）：打开网址就能用，不需要安装。模型（Qwen2.5-0.5B-Instruct 的 4bit 量化版）在你的浏览器里本地运行，第一次打开会下载约 480MB 的模型文件，之后会被浏览器缓存；对话不会上传到任何服务器。
-- **桌面版**（`desktop/` 目录）：tkinter 窗口 + 本地 Qwen2.5-3B-Instruct（4bit）+ 自己用 111 条安慰对话微调出来的 LoRA 适配器，完全离线，用本机显卡推理。
+- **网页版**（仓库根目录）：打开网址就能用，不需要安装。模型在你的浏览器里本地运行，第一次打开会下载约 1.1GB 的模型文件（之后会被浏览器缓存）；对话不会上传到任何服务器。
+- **桌面版**（Windows 安装包）：在网站页面底部点「下载 Windows 桌面版安装包」下载 `Wanfeng-Setup.exe`，安装后自动配置 Python 环境、下载 Qwen2.5-3B-Instruct 模型（约 6.2GB，支持断点续传），用本机显卡推理；源码在 `desktop/` 目录。
 
 ## 网页版怎么工作的
 
 - 纯静态页面（`index.html` / `app.js` / `style.css`），托管在 GitHub Pages，没有后端服务器，也不需要 API Key。
-- 推理用 [transformers.js](https://github.com/huggingface/transformers.js)（已放在 `vendor/` 里，含 onnxruntime 的 wasm 文件，不依赖外部 CDN）。
-- 模型文件来自 Hugging Face 上的 `onnx-community/Qwen2.5-0.5B-Instruct`，页面会自动探测：能连上 huggingface.co 就用官方源，否则用 hf-mirror.com 镜像。
-- 优先使用 WebGPU（Chrome / Edge 新版），不支持时自动退回 CPU（WASM）模式，会慢一些。
-- 人设提示词、少样本示例、时间直答、危机热线兜底都和桌面版保持一致。
+- 推理用 [transformers.js](https://github.com/huggingface/transformers.js)：`transformers.min.js` 和 onnxruntime 的 wasm 文件直接放在仓库根目录，不依赖外部 CDN。
+- 模型文件来自 Hugging Face 上的 `onnx-community/Qwen2.5-1.5B-Instruct`；页面会自动探测：能连上 huggingface.co 就用官方源，否则用 hf-mirror.com 镜像。
+- 有 WebGPU 的浏览器（Chrome / Edge 新版）走 WebGPU + q4f16；否则自动退回 CPU（WASM）+ q8 模式，会慢一些。
+- 对话用 Qwen 的 ChatML 模板，直接解码新生成的 token；输出还会经过「循环复读裁剪 + 退化检测」，检测到胡言乱语时自动切到内置共情话术兜底。
+- 时间日期问题直接按本机时间回答；检测到自伤念头时追加心理援助热线。
 
-## 桌面版（`desktop/`）
+## 桌面版（`desktop/` 与安装包）
 
 | 文件 | 作用 |
 |---|---|
@@ -27,7 +28,7 @@
 | `train_data/comfort_dialogues.json` | 111 组安慰对话训练语料 |
 | `run.bat` / `requirements.txt` | 启动脚本与依赖清单 |
 
-桌面版依赖本机的 `D:\Python\ai-venv` 虚拟环境和 `D:\Python\models` 里的模型文件，仓库里不包含这些大文件；换一台电脑跑桌面版需要自己装 PyTorch + transformers + peft + bitsandbytes 并下载 Qwen2.5-3B-Instruct。
+桌面版安装包会：创建虚拟环境 → 安装 PyTorch / transformers / accelerate / bitsandbytes / peft → 从 ModelScope 下载 Qwen2.5-3B-Instruct → 创建桌面快捷方式并启动。仓库里不包含这些大文件。
 
 ## 隐私
 
@@ -36,4 +37,4 @@
 
 ## 说明
 
-这是一个校园学习/个人项目，回复由小参数量模型生成，可能不够完美，不能替代专业心理咨询。
+这是一个校园学习/个人项目，回复由本地小模型生成，可能不够完美，不能替代专业心理咨询。

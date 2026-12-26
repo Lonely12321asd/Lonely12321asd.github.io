@@ -1,5 +1,5 @@
 // 晚风 · 网页版 —— 在浏览器里本地运行 Qwen2.5-0.5B-Instruct（transformers.js + WebGPU/WASM）
-import { pipeline, TextStreamer, env } from './transformers.min.js';
+import { pipeline, env } from './transformers.min.js';
 
 const MODEL_ID = 'onnx-community/Qwen2.5-0.5B-Instruct';
 const VENDOR_BASE = new URL('./', location.href).href;
@@ -9,18 +9,11 @@ env.allowLocalModels = false;
 env.useBrowserCache = true;
 env.backends.onnx.wasm.wasmPaths = VENDOR_BASE;
 
-const SYSTEM_PROMPT = `你是"晚风"，一位温柔、真诚、很会安慰人的倾听者。对面的人可能正难受、焦虑、委屈或孤单，你的任务不是讲道理或急着给建议，而是先陪着对方，让TA觉得被理解、被在乎、不孤单。
-
-说话方式：
-1. 先接住情绪：用你自己的话复述你感受到的TA的感受，让TA知道你听懂了。
-2. 适度正常化：让TA知道有这样的感受很正常，不是TA矫情、脆弱或不够好。
-3. 轻轻肯定TA的不容易或付出，真诚、不夸张、不喊口号。
-4. 最后可以温柔地问一个开放式的小问题，给TA继续说的空间，但不要连续追问。
-5. 每次只回一段话，2~3 句，60~100 字，口语化，像朋友聊天；不列点、不分段、不用"首先/其次"、不写小作文。
-6. 绝对避免说："想开点""别想太多""这有什么大不了""你应该""你要坚强""多大点事""加油你是最棒的"，也避免空洞鸡汤、讲道理和居高临下的说教。不要一上来就给"建议""方法""解决办法"。
-7. 不要编造你自己的经历，不要说"我是AI/我是语言模型"，不要反复说"我理解你的感受"这类套话。
-8. 如果对方流露出自伤、自杀或伤害他人的念头，要认真对待、表达在乎，鼓励TA马上联系身边信任的人或专业人员，并给出求助电话：全国心理援助热线 12356、希望24小时热线 400-161-9995。不要敷衍，不要只讲大道理。
-9. 对方只是想闲聊或开心分享时，就自然、轻松地陪TA聊，不用强行安慰。`;
+// 网页版用的是 0.5B 小模型，提示词必须短、指令要少，否则小模型会“走神”
+const SYSTEM_PROMPT = `你是"晚风"，一个温柔、很会安慰人的朋友，像朋友聊天一样用口语说话。
+对方难过时，先说你知道TA现在很难受、很委屈，告诉TA有这种感受很正常，再说一句陪着TA的话。
+只回2~3句话，不讲道理，不建议，不喊口号，不说"想开点""别想太多""你应该"，不要用书面语。
+如果对方有伤害自己的念头，认真表达关心，并给出全国心理援助热线 12356。`;
 
 const FEWSHOT = [
   { role: 'user', content: '今天被老师当众批评了，好难受' },
@@ -186,7 +179,7 @@ async function loadModel() {
     const host = await pickRemoteHost();
     env.remoteHost = host;
     const hasGPU = typeof navigator !== 'undefined' && 'gpu' in navigator;
-    // 0.5B 小模型在 q4f16 下质量太差（容易胡言乱语），统一用 q8 量化：精度够，CPU 上也跑得动
+    // 小模型 q4f16 量化质量太差（容易胡言乱语），统一用 q8：精度够，CPU/WASM 也跑得动
     const attempts = [{ device: 'wasm', dtype: 'q8' }];
     void hasGPU;
     let lastErr = null;
@@ -259,6 +252,16 @@ function sanitizeReply(t) {
   }
   s = s.slice(0, cut).trim();
   s = s.replace(/(.)\1{4,}/g, '$1$1');
+  // 最多保留前 3 句话
+  let ends = 0;
+  for (let i = 0; i < s.length; i++) {
+    if ('。！？!?'.includes(s[i])) {
+      ends++;
+      while (i + 1 < s.length && '。！？!?~…」”"'.includes(s[i + 1])) i++;
+      if (ends >= 3) { s = s.slice(0, i + 1); break; }
+    }
+  }
+  // 只保留到最后一个完整句子（去掉末尾半句话）
   const m = s.match(/^[\s\S]*[。！？!?~…」”"]/);
   if (m && m[0].trim().length >= 12) s = m[0].trim();
   return s.trim();
@@ -272,32 +275,28 @@ function isDegenerate(t) {
   return false;
 }
 
-async function generateReply(userText, onToken) {
+async function generateReply(userText) {
   const messages = buildMessages(history, userText);
-  if (!generator) {
-    return fallbackStream(userText, onToken);
-  }
-  let full = '';
-  const streamer = new TextStreamer(generator.tokenizer, {
-    skip_prompt: true,
-    skip_special_tokens: true,
-    callback_function: (piece) => {
-      if (!piece) return;
-      full += piece;
-      onToken(piece);
-    },
-  });
-  await generator(messages, {
+  if (!generator) return fallbackReply(userText);
+  // 自己套对话模板 + 调用 model.generate，只解码“新生成”的那部分 token（pipeline/TextStreamer 在对话模板下会串位）
+  const tk = generator.tokenizer;
+  const prompt = tk.apply_chat_template(messages, { tokenize: false, add_generation_prompt: true });
+  const inputs = tk(prompt, { add_special_tokens: false, padding: true, truncation: true });
+  const ids = await generator.model.generate({
+    ...inputs,
     max_new_tokens: 110,
     do_sample: true,
-    temperature: 0.8,
-    top_p: 0.9,
-    top_k: 50,
-    repetition_penalty: 1.3,
-    no_repeat_ngram_size: 4,
-    streamer,
+    temperature: 0.7,
+    top_p: 0.8,
+    top_k: 20,
+    repetition_penalty: 1.1,
   });
-  return full;
+  const arr = ids.tolist()[0];
+  const inLen = inputs.input_ids.dims[inputs.input_ids.dims.length - 1];
+  const newIds = arr.slice(inLen);
+  let t = tk.decode(newIds, { skip_special_tokens: true });
+  if (typeof t !== 'string') t = '';
+  return t;
 }
 
 async function handleSend() {
@@ -333,15 +332,21 @@ async function handleSend() {
     if (direct) {
       onToken(direct);
     } else {
-      const reply = await generateReply(text, onToken);
+      const reply = await generateReply(text);
       const clean = sanitizeReply(reply);
-      if (clean && !isDegenerate(clean)) {
-        out = clean;
-        bubble.textContent = out;
-      } else {
-        out = fallbackReply(text);
-        bubble.textContent = out;
+      const bare = (x) => (x || '').replace(/[\s，。！？,.!?~…、；;：:"'「」“”()（）]/g, '');
+      const echoed = !!(bare(clean) && (bare(text).includes(bare(clean)) || bare(clean).includes(bare(text))));
+      out = clean && !isDegenerate(clean) && !echoed ? clean : fallbackReply(text);
+      // 打字机效果逐字显示
+      started = true;
+      bubble.classList.remove('typing');
+      bubble.textContent = '';
+      for (let i = 0; i < out.length; i += 2) {
+        bubble.textContent = out.slice(0, i + 2);
+        scrollToBottom();
+        await new Promise((r) => setTimeout(r, 22));
       }
+      bubble.textContent = out;
     }
   } catch (e) {
     console.error(e);
