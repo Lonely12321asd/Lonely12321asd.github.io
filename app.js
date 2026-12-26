@@ -12,7 +12,8 @@ env.backends.onnx.wasm.wasmPaths = VENDOR_BASE;
 // 之前用的 Qwen2.5-0.5B-Instruct(q8) 太小、经常答非所问，换成 Qwen3-0.6B（同样 q8，回答明显更稳）
 const SYSTEM_PROMPT = `你是晚风，一个温柔、会倾听的好朋友，说话像平时聊天那样自然、口语化，一次回1到3句话。不要用客服腔，不要每句都用"我理解你现在"开头。
 对方心情不好时，先顺着他的话接住他的情绪，说出他可能有多委屈、多难受，再轻轻陪他一句。不讲道理，不给建议，不喊口号，不说"想开点""别想太多""你应该"。
-对方只是打招呼或者闲聊时，就轻松地接话，不要硬往难过的话题上引。`;
+对方只是打招呼或者闲聊时，就轻松地接话，不要硬往难过的话题上引。
+对方让你解释、分析或评价具体东西时，就直接给出具体、实在的看法，不要只回"我感觉……"，也不要用反问来结尾。`;
 
 // 兜底共情话术（模型不可用、或输出不合格时使用）
 const FALLBACK_RULES = [
@@ -50,6 +51,115 @@ function smallTalkReply(text) {
     }
   }
   return null;
+}
+
+// ------------------------------ 名字解读（0.6B 小模型不会分析名字，这里用常用名字用字库来答） ------------------------------
+const NAMECHAR = {
+  // 才智、气质
+  佳: '美好、出色，寓意样样都往好处走', 俊: '才智出众、相貌英气', 杰: '才能超群，寓意出类拔萃', 伟: '志向远大、气魄不凡', 英: '才能出众，也指花开得盛',
+  豪: '豪爽大气、不拘小节', 帅: '利落精神，也有统领的意思', 斌: '文武兼备', 彬: '文质彬彬、有教养', 博: '学问广博、眼界开阔',
+  文: '文雅、有书卷气', 武: '勇敢果敢、有担当', 华: '有才华、光彩照人', 才: '有才气、本领', 艺: '有才艺、有灵气',
+  章: '文采斐然、有条理', 质: '质朴实在', 儒: '温文儒雅', 雅: '高雅有气质', 韵: '有韵味、耐看',
+  哲: '有思想、通达事理', 思: '爱思考、有头脑', 想: '有想法、敢想', 睿: '聪明有远见', 智: '聪明、有智慧', 慧: '聪慧通透', 颖: '聪颖灵秀',
+  明: '明亮、明智', 亮: '明亮、开朗', 朗: '开朗爽直', 晴: '晴朗、心情好', 晖: '阳光、光辉', 旭: '旭日东升、朝气蓬勃', 晨: '清晨、朝气', 曦: '晨曦、充满希望',
+  昕: '黎明、天将亮', 晓: '破晓、明白事理', 晗: '天将明、含着希望', 曙: '曙光在前', 昱: '日光、明亮', 曜: '光耀夺目', 烨: '光明灿烂', 煜: '照耀、光亮',
+  光: '光明磊落', 辉: '光辉、荣耀', 灿: '灿烂', 烁: '闪烁、灵动', 炜: '光明、有光彩', 焕: '焕然一新、精神', 晟: '光明兴盛', 景: '前景、光景',
+  // 品德、性情
+  德: '品德好、为人正派', 贤: '有德有才', 仁: '心地仁厚', 义: '重情重义', 礼: '懂礼貌、有分寸', 信: '讲信用、靠得住', 诚: '真诚实在', 忠: '忠诚可靠', 孝: '孝顺顾家',
+  善: '心地善良', 良: '纯良厚道', 正: '正直端正', 清: '清白清正', 洁: '干净纯粹', 廉: '正直自律', 谦: '谦虚低调', 逊: '谦逊不张扬', 敬: '懂得敬人', 恭: '彬彬有礼',
+  谨: '做事谨慎', 慎: '稳重慎行', 勤: '勤快踏实', 奋: '奋发向上', 毅: '意志坚定', 坚: '坚定顽强', 强: '有力量、够坚强', 刚: '刚毅耿直', 勇: '勇敢有胆量', 敢: '敢作敢当',
+  真: '真诚不假', 纯: '心思单纯干净', 朴: '朴实不浮夸', 厚: '厚道宽容', 宽: '心胸宽广', 容: '能包容', 和: '温和好相处', 平: '平和安稳', 安: '平安安稳', 宁: '安宁平静',
+  泰: '安定顺遂', 稳: '稳重可靠', 达: '通达开明', 通: '通情达理', 顺: '一帆风顺', 畅: '舒畅顺心', 乐: '快乐开朗', 欣: '喜悦、欣欣然', 悦: '愉快讨喜', 欢: '欢喜活泼',
+  怡: '心情怡然', 愉: '愉快', 恬: '恬静淡泊', 淡: '从容淡定', 静: '安静文静', 舒: '舒展自在', 逸: '安逸超脱', 悠: '悠然自得', 然: '自然洒脱', 爽: '爽朗痛快',
+  暖: '温暖体贴', 暄: '温暖和煦', 馨: '温馨芬芳', 香: '芬芳', 芬: '芬芳', 芳: '芬芳美好', 菲: '芳菲、草木茂盛', 蕊: '花蕊、含苞待放', 蕾: '花蕾、充满希望', 萱: '萱草，古人说是忘忧草',
+  兰: '兰花高洁', 梅: '梅花坚韧', 竹: '竹子坚韧有节', 菊: '菊花清雅', 荷: '荷花高洁', 莲: '莲花高洁', 桂: '桂冠、折桂', 松: '松树坚韧常青', 柏: '柏树坚贞', 楠: '楠木珍贵',
+  桐: '梧桐高洁', 梓: '梓树，古人以梓代表故乡和成长', 林: '林木葱郁', 森: '树木繁茂', 树: '树立志向', 根: '根基扎实', 栋: '栋梁之材', 梁: '栋梁', 材: '人才', 木: '质朴向上',
+  // 志向、行动
+  志: '有志向', 远: '志向高远', 高: '高远、向上', 弘: '弘大、宽广', '宏': '宏大', 天: '胸怀开阔', 昊: '广阔天空', 宇: '气宇轩昂，也有宇宙的辽阔', 轩: '气度不凡', 航: '扬帆远航',
+  舟: '一帆风顺', 帆: '扬帆起航', 飞: '飞扬向上', 翔: '展翅飞翔', 鹏: '鹏程万里', '龙': '朝气、龙马精神', 凤: '祥瑞美好', 虎: '虎虎有生气', 鹰: '志在高远', 麟: '麒麟，祥瑞',
+  超: '超越、出众', 越: '超越自我', 卓: '卓越不凡', 优: '优秀', 秀: '秀气出众', 冠: '冠军、领先', 军: '有军人般的坚毅', 凯: '胜利凯旋', 捷: '敏捷、告捷', 胜: '胜利', 利: '顺利、锋利',
+  锐: '敏锐、有冲劲', 锋: '先锋、锋利', 剑: '有剑胆', 威: '威严有气势', 雄: '雄才大略', 迈: '豪迈', 进: '进取', 取: '进取', 上: '向上', 攀: '攀登', 登: '登高', 顶: '登顶', 峰: '高峰', 岳: '山岳般稳重',
+  峻: '高峻、严正', 崇: '崇高', 巍: '巍峨', 屹: '屹立不倒', 立: '独立自强', 挺: '挺拔', 拔: '出类拔萃', 萃: '荟萃、出众', 新: '新生、有新意', 初: '初心不变', 成: '成功', 功: '功业',
+  振: '振兴、振作', '兴': '兴旺', '旺': '兴旺', '昌': '昌盛', '盛': '兴盛', '茂': '茂盛', '荣': '荣耀', '耀': '耀眼', 富: '富足', 贵: '尊贵', 瑞: '祥瑞', 祥: '吉祥', 福: '有福气',
+  宝: '宝贵', 珍: '珍贵', 珠: '珍珠', 玉: '美玉无瑕', 莹: '晶莹剔透', 晶: '明亮剔透', 琪: '美玉', 瑶: '美玉', 琳: '美玉', 璐: '美玉', 璇: '美玉', 瑜: '美玉', 瑾: '美玉', 瑞: '祥瑞',
+  琪: '美玉', 琦: '美玉', 琛: '珍宝', 珊: '珊瑚般美好', 冰: '冰清玉洁', 雪: '纯洁', 霜: '清冷高洁', 露: '甘露', 霖: '甘霖、恩泽', 雨: '温柔细腻', 云: '自在', 霞: '晚霞', 虹: '彩虹', 雯: '彩云',
+  月: '温柔皎洁', 星: '闪亮', 辰: '星辰', 晨: '早晨', 阳: '阳光开朗', 明: '明亮', 海: '胸怀宽广', 洋: '广阔', 江: '江河', 河: '河流', 川: '山川', 源: '源远流长', 泉: '清泉', 溪: '清澈小溪',
+  泽: '恩泽、润泽', 润: '滋润', 涵: '有涵养', 霖: '甘霖', 泓: '水深而广', 澄: '清澈澄明', 澈: '清澈', 湛: '精湛', 蓝: '蓝天', 青: '青春', 碧: '碧玉', 翠: '翠绿', 苍: '苍翠',
+  // 美与文气
+  丽: '美丽', 美: '美好', 娜: '柔美', 婷: '亭亭玉立', 妍: '美丽', 嫣: '嫣然美好', 姿: '姿态大方', 媛: '美好', 婉: '温婉', 娴: '娴静', 淑: '贤淑', 惠: '贤惠', 敏: '聪敏',
+  诗: '有诗意', 书: '有书卷气', 画: '有画意', 琴: '琴棋书画', 棋: '棋艺', 歌: '歌声', 舞: '舞姿', 墨: '翰墨书香', 笔: '文笔', 典: '典雅', 经: '经典', 梦: '有梦想', 愿: '心愿',
+  望: '希望', 希: '希望', 盼: '盼望', 憧: '憧憬', 憬: '憧憬', 向: '向往', 往: '一往无前', 前: '向前', 可: '可爱', 心: '用心', 念: '念想', 忆: '回忆', 怀: '胸怀',
+  哲: '明哲', 斯: '文雅', 依: '依依', 伊: '伊人', 冉: '柔和', 柔: '温柔', 甜: '甜美', 笑: '爱笑', 昕: '黎明', 若: '如若', 语: '温柔细语', 言: '言而有信', 诺: '一诺千金',
+  中: '中正', 国: '家国情怀', 家: '顾家', 民: '为民', 世: '眼界开阔', 铭: '铭记', 铭: '铭记', 鑫: '兴旺', 磊: '光明磊落', 石: '踏实', 岩: '坚定', 山: '稳重如山', 泉: '清泉',
+};
+const NAME_STOP_CHARS = /[这那的了吗呢吧呀啊我你他她它是在有很都就还也把被给让对向从到和与及或但而所以如果因为]/;
+const NAME_WORDS = ['名字', '姓名', '这个', '什么', '怎么', '一下', '帮我', '分析', '解释', '理解', '解读', '寓意', '含义', '意思', '评价', '觉得', '好听', '取名', '起名', '测名', '不懂', '可以', '如何', '看看', '说说', '我的', '你的', '他的', '她的', '我们', '你们', '他们', '一个', '姓名学', '打分', '五行', '八字', '测测', '测评'];
+const NAME_TRIGGER_RE = /(名字|姓名|取名|起名|测名|姓名学)/;
+const NAME_FOLLOW_RE = /(分析|解释|理解|解读|寓意|含义|意思|评价|怎么样|如何|好不好|好听|说说|看看|打分|测测|测评)/;
+
+function looksLikeName(s) {
+  if (!/^[\u4e00-\u9fa5]{2,4}$/.test(s)) return false;
+  if (NAME_STOP_CHARS.test(s)) return false;
+  if (NAME_WORDS.some((w) => s.includes(w) || w.includes(s))) return false;
+  return true;
+}
+
+function extractName(text) {
+  const t0 = (text || '').trim();
+  if (!t0) return null;
+  // 先把“你觉得 / 帮我 / 请”这类引导语去掉，免得把“得”粘到名字前面
+  const t = t0.replace(/你们觉得|你觉得|觉得|你认为|认为|请问|请|麻烦|帮我|帮忙|能不能|可以|我想问一下|我想问|问一下/g, ' ');
+  let m = t.match(/(?:叫|叫做|名叫|名字叫|名字是|姓名是|姓名叫)\s*([\u4e00-\u9fa5]{2,4}?)(?=[，,。.！!？?\s这那]|$)/);
+  if (m && looksLikeName(m[1])) return m[1];
+  m = t.match(/([\u4e00-\u9fa5]{2,4})这个?(?:名字|姓名)/);
+  if (m && looksLikeName(m[1])) return m[1];
+  const cleaned = t
+    .replace(/解释|理解|分析|解读|评价|看看|说说|测测|测评|测一下|一下|这个名字|名字|姓名|怎么样|如何|好不好|好听吗|好听|寓意|含义|意思|不懂|什么/g, ' ');
+  const frags = cleaned.match(/[\u4e00-\u9fa5]{2,4}/g) || [];
+  for (const f of frags) if (looksLikeName(f)) return f;
+  return null;
+}
+
+let nameAnsCount = 0;
+let lastAnalyzedName = '';
+function renderName(name) {
+  const chars = Array.from(name);
+  const surname = chars[0];
+  const givens = chars.slice(1);
+  if (name !== lastAnalyzedName) { nameAnsCount = 0; lastAnalyzedName = name; }
+  const i2 = nameAnsCount % 3;
+  nameAnsCount++;
+  const lines = givens.map((ch) => `· ${ch}：${NAMECHAR[ch] || '用在名字里挺顺口，也带着家里人独有的寄托'}`);
+  const heads = [`「${name}」这个名字，我帮你拆开看看：`, `再说说「${name}」：`, `换个角度说说「${name}」：`];
+  const tails = [
+    '整体读下来挺顺口，意思也都往好的方向走，能看出来取名字的人很用心。',
+    '这几个字放在一起挺协调，写起来不复杂，念着也亮堂，是个很稳当的名字。',
+    '名字好不好听是一方面，更重要的是寄托在里面的那份心意——从这个名字能感觉到，家里人希望他/她过得顺、过得好。',
+  ];
+  const givenDesc = givens.map((ch) => NAMECHAR[ch]).filter(Boolean);
+  let summary = '';
+  if (givenDesc.length === givens.length && givenDesc.length > 0) {
+    summary = `\n合在一起，就是盼着他/她${givenDesc.map((d) => d.split(/[，、]/)[0]).join('、')}。`;
+  }
+  return `${heads[i2]}\n${surname} 是姓，${givens.join('、')} 是名。\n${lines.join('\n')}${summary}\n${tails[i2]}`;
+}
+
+function nameAnalysisReply(text) {
+  const t = (text || '').trim();
+  const hasTrigger = NAME_TRIGGER_RE.test(t);
+  const hasFollow = NAME_FOLLOW_RE.test(t);
+  let name = extractName(t);
+  if (!name && hasFollow) {
+    // 追问「帮我解释一下」「帮我分析这个名字」时，从最近聊过的内容里找名字
+    for (let i = history.length - 1; i >= 0 && i >= history.length - 8; i--) {
+      if (history[i].role !== 'user') continue;
+      const n = extractName(history[i].content || '');
+      if (n) { name = n; break; }
+    }
+  }
+  if (!name) return null;
+  if (!hasTrigger && !hasFollow) return null;
+  return renderName(name);
 }
 
 const CRISIS_WORDS = ['不想活', '自杀', '想死', '活着没意思', '活着没意义', '割腕', '跳楼', '结束生命', '消失算了', '死了算了', '轻生', '不如死了'];
@@ -297,18 +407,31 @@ function isDegenerate(t) {
   return false;
 }
 
-async function generateReply(userText) {
+// 两句话的字符二元组相似度（0~1），用来拦住小模型的“车轱辘话”
+function bigramSim(a, b) {
+  const norm = (s) => (s || '').replace(/[\s，。！？,.!?~…、；;：:"'「」“”()（）]/g, '');
+  const A = norm(a), B = norm(b);
+  if (A.length < 4 || B.length < 4) return 0;
+  const grams = (s) => { const st = new Set(); for (let i = 0; i + 1 < s.length; i++) st.add(s.slice(i, i + 2)); return st; };
+  const sa = grams(A), sb = grams(B);
+  let inter = 0;
+  for (const g of sa) if (sb.has(g)) inter++;
+  return inter / Math.min(sa.size, sb.size);
+}
+
+async function generateReply(userText, options) {
   const messages = buildMessages(history, userText);
   if (!generator) return fallbackReply(userText);
+  const opt = options || {};
   // 自己套对话模板 + 调用 model.generate，只解码“新生成”的那部分 token（pipeline/TextStreamer 在对话模板下会串位）
   const tk = generator.tokenizer;
   const prompt = tk.apply_chat_template(messages, { tokenize: false, add_generation_prompt: true, enable_thinking: false });
   const inputs = tk(prompt, { add_special_tokens: false, padding: true, truncation: true });
   const ids = await generator.model.generate({
     ...inputs,
-    max_new_tokens: 110,
+    max_new_tokens: opt.maxNewTokens || 110,
     do_sample: true,
-    temperature: 0.6,
+    temperature: opt.temperature ?? 0.6,
     top_p: 0.95,
     top_k: 20,
   });
@@ -354,20 +477,31 @@ async function handleSend() {
 
   try {
     const direct = directTimeAnswer(text);
-    const small = direct ? null : smallTalkReply(text);
-    const ruleHit = (direct || small) ? null : ruleReply(text);
+    const nameAns = direct ? null : nameAnalysisReply(text);
+    const small = (direct || nameAns) ? null : smallTalkReply(text);
+    const ruleHit = (direct || nameAns || small) ? null : ruleReply(text);
     if (direct) {
       await speak(direct);
+    } else if (nameAns) {
+      await speak(nameAns);
     } else if (small) {
       await speak(small);
     } else if (ruleHit) {
       await speak(ruleHit);
     } else {
-      const reply = await generateReply(text);
-      const clean = sanitizeReply(reply);
       const bare = (x) => (x || '').replace(/[\s，。！？,.!?~…、；;：:"'「」“”()（）]/g, '');
+      const prevBot = [...history].reverse().find((m) => m.role === 'assistant');
+      const prevText = prevBot ? prevBot.content : '';
+      let reply = await generateReply(text);
+      let clean = sanitizeReply(reply);
+      // 如果和上一句回复太像（小模型容易车轱辘话），换个温度再生成一次
+      if (clean && prevText && bigramSim(clean, prevText) > 0.7) {
+        reply = await generateReply(text, { temperature: 0.85 });
+        clean = sanitizeReply(reply);
+      }
       const echoed = !!(bare(clean) && (bare(text).includes(bare(clean)) || bare(clean).includes(bare(text))));
-      const finalText = clean && !isDegenerate(clean) && !echoed ? clean : fallbackReply(text);
+      const repeat = !!(clean && prevText && bigramSim(clean, prevText) > 0.78);
+      const finalText = clean && !isDegenerate(clean) && !echoed && !repeat ? clean : fallbackReply(text);
       await speak(finalText);
     }
   } catch (e) {
