@@ -245,6 +245,33 @@ function fallbackStream(text, onToken) {
   });
 }
 
+// 清理模型输出：截掉循环复读的片段，只保留完整的句子
+function sanitizeReply(t) {
+  let s = (t || '').replace(/\r/g, '').trim();
+  if (!s) return '';
+  let cut = s.length;
+  outer: for (let p = 1; p <= 30; p++) {
+    for (let i = 0; i + p * 3 <= s.length; i++) {
+      const seg = s.slice(i, i + p);
+      if (!seg.trim()) continue;
+      if (s.slice(i, i + p * 3) === seg.repeat(3)) { cut = Math.min(cut, i + p); break outer; }
+    }
+  }
+  s = s.slice(0, cut).trim();
+  s = s.replace(/(.)\1{4,}/g, '$1$1');
+  const m = s.match(/^[\s\S]*[。！？!?~…」”"]/);
+  if (m && m[0].trim().length >= 12) s = m[0].trim();
+  return s.trim();
+}
+
+function isDegenerate(t) {
+  const plain = (t || '').replace(/[\s，。！？,.!?~…、；;：:"'「」“”()（）]/g, '');
+  if (plain.length < 6) return true;
+  if (new Set(plain).size / plain.length < 0.24) return true;
+  if (/(.{2,12})\1{3,}/.test(t)) return true;
+  return false;
+}
+
 async function generateReply(userText, onToken) {
   const messages = buildMessages(history, userText);
   if (!generator) {
@@ -261,11 +288,13 @@ async function generateReply(userText, onToken) {
     },
   });
   await generator(messages, {
-    max_new_tokens: 150,
+    max_new_tokens: 110,
     do_sample: true,
-    temperature: 0.7,
-    top_p: 0.85,
-    repetition_penalty: 1.1,
+    temperature: 0.8,
+    top_p: 0.9,
+    top_k: 50,
+    repetition_penalty: 1.3,
+    no_repeat_ngram_size: 4,
     streamer,
   });
   return full;
@@ -305,10 +334,13 @@ async function handleSend() {
       onToken(direct);
     } else {
       const reply = await generateReply(text, onToken);
-      if (!started) {
-        bubble.classList.remove('typing');
-        bubble.textContent = reply || '嗯，我在听。';
-        out = bubble.textContent;
+      const clean = sanitizeReply(reply);
+      if (clean && !isDegenerate(clean)) {
+        out = clean;
+        bubble.textContent = out;
+      } else {
+        out = fallbackReply(text);
+        bubble.textContent = out;
       }
     }
   } catch (e) {
