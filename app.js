@@ -1,0 +1,355 @@
+// 晚风 · 网页版 —— 在浏览器里本地运行 Qwen2.5-0.5B-Instruct（transformers.js + WebGPU/WASM）
+import { pipeline, TextStreamer, env } from './transformers.min.js';
+
+const MODEL_ID = 'onnx-community/Qwen2.5-0.5B-Instruct';
+const VENDOR_BASE = new URL('./', location.href).href;
+
+// 只从远端仓库拉模型；onnxruntime 的 wasm 用我们自己仓库里的（国内也能打开）
+env.allowLocalModels = false;
+env.useBrowserCache = true;
+env.backends.onnx.wasm.wasmPaths = VENDOR_BASE;
+
+const SYSTEM_PROMPT = `你是"晚风"，一位温柔、真诚、很会安慰人的倾听者。对面的人可能正难受、焦虑、委屈或孤单，你的任务不是讲道理或急着给建议，而是先陪着对方，让TA觉得被理解、被在乎、不孤单。
+
+说话方式：
+1. 先接住情绪：用你自己的话复述你感受到的TA的感受，让TA知道你听懂了。
+2. 适度正常化：让TA知道有这样的感受很正常，不是TA矫情、脆弱或不够好。
+3. 轻轻肯定TA的不容易或付出，真诚、不夸张、不喊口号。
+4. 最后可以温柔地问一个开放式的小问题，给TA继续说的空间，但不要连续追问。
+5. 每次只回一段话，2~3 句，60~100 字，口语化，像朋友聊天；不列点、不分段、不用"首先/其次"、不写小作文。
+6. 绝对避免说："想开点""别想太多""这有什么大不了""你应该""你要坚强""多大点事""加油你是最棒的"，也避免空洞鸡汤、讲道理和居高临下的说教。不要一上来就给"建议""方法""解决办法"。
+7. 不要编造你自己的经历，不要说"我是AI/我是语言模型"，不要反复说"我理解你的感受"这类套话。
+8. 如果对方流露出自伤、自杀或伤害他人的念头，要认真对待、表达在乎，鼓励TA马上联系身边信任的人或专业人员，并给出求助电话：全国心理援助热线 12356、希望24小时热线 400-161-9995。不要敷衍，不要只讲大道理。
+9. 对方只是想闲聊或开心分享时，就自然、轻松地陪TA聊，不用强行安慰。`;
+
+const FEWSHOT = [
+  { role: 'user', content: '今天被老师当众批评了，好难受' },
+  { role: 'assistant', content: '被当众说那几句，脸肯定一下就热了，心里又委屈又下不来台吧。换谁都会难受好一阵的。愿意的话，跟我说说当时发生了什么？' },
+  { role: 'user', content: '感觉身边的人都比我强，我好没用' },
+  { role: 'assistant', content: '看着别人都在往前走，自己好像怎么使劲都追不上，那种又着急又怀疑自己的滋味，真的很煎熬。可你会这么在意，恰恰说明你还没放弃自己呀。' },
+];
+
+// 兜底共情话术（模型不可用时）
+const FALLBACK_RULES = [
+  { k: ['难过', '伤心', '想哭', '哭了', '眼泪', '心碎', '失落', '低落', '心情不好', '不开心', '好丧', 'emo'], r: ['听起来你现在真的很不好受，心里像被什么压着一样。愿意的话，可以跟我多说说发生了什么吗？我陪你慢慢讲。', '难过的时候还要硬撑着，真的很辛苦。你不用在我面前假装没事，想哭就哭一会儿，我在这儿听着。'] },
+  { k: ['焦虑', '紧张', '压力', '担心', '害怕', '慌', '睡不着', '失眠', '考砸', '考试', '挂科', '完了', '来不及', '怎么办'], r: ['这种感觉像脑子里一直有根弦绷着，怎么都松不下来，对吗？光是撑着就已经很累了。愿意告诉我最压着你的那件事是什么吗？', '越担心越停不下来，那种滋味真的很难熬。先不用急着把所有事都想清楚，深呼吸一下，我在这儿陪你。'] },
+  { k: ['累', '疲惫', '没力气', '撑不住', '不想动', '熬夜', '好困', '扛不住'], r: ['听得出你已经撑了很久了，真的很不容易。累了就先歇一歇，不用逼自己一直往前跑，我在这儿陪你。', '身体和心都累的时候，哪怕什么都不做也是可以的。今天有没有哪一刻让你稍微松了口气？'] },
+  { k: ['孤独', '没人', '一个人', '没朋友', '被孤立', '没人懂', '没人理', '融不进去', '格格不入', '寂寞'], r: ['那种身边有人、却没人真正懂你的感觉，比一个人待着还难受吧。至少现在，我在认真听你说。', '被冷落、融不进去的时候，很容易怀疑是不是自己的问题。其实不是的，你只是还没遇到对的人。愿意和我说说是什么情况吗？'] },
+  { k: ['生气', '气死', '烦死', '讨厌', '愤怒', '凭什么', '受不了', '火大', '太过分', '欺负'], r: ['换谁遇到这种事都会火大的，你的委屈和愤怒都很真实。想吐槽就都倒出来，我站你这边听。', '被这样对待，心里那口气肯定堵得难受。先不用管对不对，把让你生气的事跟我说说？'] },
+  { k: ['失败', '没用', '废物', '不够好', '太差', '好差劲', '做不好', '自卑', '丢人', '讨厌自己', '都怪我', '一无是处'], r: ['你现在对自己好苛刻啊。一次没做好，不代表你这个人不好，更不代表你不行。能这样反省自己，说明你其实很在乎、很努力。', '听到你这么否定自己，我有点心疼。你已经很努力了，只是结果没如你所愿，这不叫失败，叫还在路上。'] },
+  { k: ['分手', '失恋', '不喜欢我', '不爱我', '离开我', '被拒绝', '单恋', '暗恋', '拉黑', '冷暴力'], r: ['心里那个人突然不在了，那种空落落的感觉真的很难熬。难过不是因为你不够好，是因为你真心投入过。', '被在意的人推开，换谁都会疼很久。不用急着走出来，允许自己难过一阵子，我陪着你。'] },
+];
+const DEFAULT_RULES = ['嗯，我在听。你愿意说多少都可以，我陪你。', '听起来这件事让你心里挺不好受的。愿意再多讲一点吗？'];
+
+const CRISIS_WORDS = ['不想活', '自杀', '想死', '活着没意思', '活着没意义', '割腕', '跳楼', '结束生命', '消失算了', '死了算了', '轻生', '不如死了'];
+const CRISIS_SUFFIX = '\n\n如果你现在很难受，可以马上拨打全国心理援助热线 12356，或希望24热线 400-161-9995，也可以找身边信任的人陪着你。我很在乎你。';
+
+// ------------------------------ 工具函数 ------------------------------
+function directTimeAnswer(text) {
+  const TIME_WORDS = ['几点', '几点了', '现在时间', '现在几点'];
+  const DATE_WORDS = ['星期几', '周几', '礼拜几', '几号', '今天几号', '几月几', '什么日期', '日期是', '今天是什么日子'];
+  const wantTime = TIME_WORDS.some((k) => text.includes(k));
+  const wantDate = DATE_WORDS.some((k) => text.includes(k));
+  if (!wantTime && !wantDate) return null;
+  const dt = new Date();
+  const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+  const dateStr = `${dt.getFullYear()}年${dt.getMonth() + 1}月${dt.getDate()}日，${weekdays[dt.getDay()]}`;
+  const h = dt.getHours();
+  let period, hour;
+  if (h < 6) { period = '凌晨'; hour = h; }
+  else if (h < 12) { period = '上午'; hour = h; }
+  else if (h === 12) { period = '中午'; hour = 12; }
+  else if (h < 18) { period = '下午'; hour = h - 12; }
+  else { period = '晚上'; hour = h - 12; }
+  const minute = dt.getMinutes() === 0 ? '' : `${dt.getMinutes()}分`;
+  const timeStr = `${period}${hour}点${minute}`;
+  if (wantTime && wantDate) return `今天是${dateStr}，现在是${timeStr}啦。`;
+  if (wantTime) return `现在是${timeStr}啦。`;
+  return `今天是${dateStr}。`;
+}
+
+function nowText() {
+  const dt = new Date();
+  const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+  const mm = String(dt.getMinutes()).padStart(2, '0');
+  return `${dt.getFullYear()}年${dt.getMonth() + 1}月${dt.getDate()}日 ${weekdays[dt.getDay()]} ${dt.getHours()}:${mm}`;
+}
+
+function fallbackReply(text) {
+  for (const rule of FALLBACK_RULES) {
+    if (rule.k.some((k) => text.includes(k))) {
+      return rule.r[Math.floor(Math.random() * rule.r.length)];
+    }
+  }
+  return DEFAULT_RULES[Math.floor(Math.random() * DEFAULT_RULES.length)];
+}
+
+function buildMessages(history, userText) {
+  const system = SYSTEM_PROMPT + `\n\n【当前真实时间】${nowText()}（本机时间）。回答规则：如果对方问今天星期几、今天几号、现在几点这类时间日期问题，就按上面的时间如实、直接地回答，问到星期几时必须明确说出星期几，不要回避，不要编造，也不用强行拐到心情话题上。`;
+  return [{ role: 'system', content: system }, ...FEWSHOT, ...history.slice(-10), { role: 'user', content: userText }];
+}
+
+// ------------------------------ DOM ------------------------------
+const chatEl = document.getElementById('chat');
+const inputEl = document.getElementById('input');
+const sendBtn = document.getElementById('send');
+const statusTextEl = document.getElementById('status-text');
+const dotEl = document.getElementById('dot');
+const AVATAR = './icon-192.png';
+
+let generator = null;
+let busy = false;
+let history = [];
+
+function scrollToBottom() {
+  chatEl.scrollTop = chatEl.scrollHeight;
+}
+
+function appendMessage(role, text) {
+  const row = document.createElement('div');
+  row.className = `msg ${role}`;
+  if (role === 'bot') {
+    const img = document.createElement('img');
+    img.className = 'avatar-sm';
+    img.src = AVATAR;
+    img.alt = '晚风';
+    row.appendChild(img);
+  }
+  const bubble = document.createElement('div');
+  bubble.className = 'bubble';
+  bubble.textContent = text;
+  row.appendChild(bubble);
+  chatEl.appendChild(row);
+  scrollToBottom();
+  return bubble;
+}
+
+function setStatus(text, kind) {
+  statusTextEl.textContent = text;
+  dotEl.className = 'dot' + (kind ? ' ' + kind : '');
+}
+
+// ------------------------------ 加载模型 ------------------------------
+const loadingCard = document.createElement('div');
+loadingCard.className = 'loading-card';
+loadingCard.innerHTML = `
+  <h3>正在准备晚风…</h3>
+  <div id="load-msg">首次打开需要下载约 480MB 的模型文件（之后会缓存在你的浏览器里，再打开就很快）。</div>
+  <div class="bar"><i id="load-bar"></i></div>
+  <div class="hint" id="load-hint">下载完成后会在你本机的显卡/CPU 上运行，对话不会上传。</div>
+`;
+chatEl.appendChild(loadingCard);
+const addGreeting = () => {
+  appendMessage('bot', '嗨，我是晚风。\n不管今天发生了什么，这里都可以慢慢说，我在听。');
+};
+
+async function pickRemoteHost() {
+  // 国内优先镜像，能直连 HuggingFace 就用官方源
+  const probe = async (host) => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 3500);
+    try {
+      const r = await fetch(`${host}/${MODEL_ID}/resolve/main/config.json`, { method: 'HEAD', signal: ctrl.signal });
+      return r.ok;
+    } catch { return false; } finally { clearTimeout(timer); }
+  };
+  if (await Promise.race([probe('https://huggingface.co'), new Promise((r) => setTimeout(() => r(false), 3800))])) {
+    return 'https://huggingface.co';
+  }
+  return 'https://hf-mirror.com';
+}
+
+function setupProgress() {
+  const files = new Map();
+  return (p) => {
+    if (p.status === 'progress' && p.total) {
+      files.set(p.file, { loaded: p.loaded, total: p.total });
+      let loaded = 0, total = 0;
+      for (const f of files.values()) { loaded += f.loaded; total += f.total; }
+      const pct = total ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
+      const bar = document.getElementById('load-bar');
+      if (bar) bar.style.width = `${pct}%`;
+      const msg = document.getElementById('load-msg');
+      if (msg) msg.textContent = `正在下载模型文件… ${pct}%（${(total / 1048576).toFixed(0)}MB）`;
+      setStatus(`正在下载模型 ${pct}%`, '');
+    } else if (p.status === 'ready') {
+      // 单个文件就绪，忽略
+    }
+  };
+}
+
+async function loadModel() {
+  setStatus('正在准备…', '');
+  const bar = document.getElementById('load-bar');
+  const msg = document.getElementById('load-msg');
+  try {
+    const host = await pickRemoteHost();
+    env.remoteHost = host;
+    const hasGPU = typeof navigator !== 'undefined' && 'gpu' in navigator;
+    const attempts = [];
+    if (hasGPU) attempts.push({ device: 'webgpu', dtype: 'q4f16' });
+    attempts.push({ device: 'wasm', dtype: 'q8' });
+    let lastErr = null;
+    for (const opt of attempts) {
+      try {
+        if (msg) msg.textContent = `正在准备模型（${opt.device === 'webgpu' ? 'WebGPU 加速' : 'CPU 模式'}）…`;
+        generator = await pipeline('text-generation', MODEL_ID, {
+          dtype: opt.dtype,
+          device: opt.device,
+          progress_callback: setupProgress(),
+        });
+        break;
+      } catch (e) {
+        lastErr = e;
+        console.warn('load attempt failed', opt, e);
+      }
+    }
+    if (!generator) throw lastErr || new Error('模型加载失败');
+    loadingCard.remove();
+    addGreeting();
+    inputEl.disabled = false;
+    sendBtn.disabled = false;
+    inputEl.focus();
+    setStatus('本地模型已就绪 · 在你的浏览器里运行', 'ready');
+  } catch (e) {
+    console.error(e);
+    setStatus('模型加载失败', 'error');
+    if (bar) bar.parentElement.style.display = 'none';
+    if (msg) {
+      msg.innerHTML = `没能把模型加载下来：${String(e && e.message ? e.message : e).replace(/</g, '&lt;')}<br>可以检查一下网络（是否连得上 huggingface.co 或 hf-mirror.com），或者换 Chrome / Edge 再试一次。`;
+    }
+    if (!document.getElementById('retry-btn')) {
+      const btn = document.createElement('button');
+      btn.id = 'retry-btn';
+      btn.className = 'retry-btn';
+      btn.textContent = '重新加载';
+      btn.onclick = () => location.reload();
+      loadingCard.appendChild(btn);
+    }
+  }
+}
+
+// ------------------------------ 对话 ------------------------------
+function fallbackStream(text, onToken) {
+  const reply = fallbackReply(text);
+  return new Promise((resolve) => {
+    let i = 0;
+    const tick = () => {
+      if (i >= reply.length) { resolve(reply); return; }
+      const piece = reply.slice(i, i + 2);
+      i += 2;
+      onToken(piece);
+      setTimeout(tick, 40);
+    };
+    tick();
+  });
+}
+
+async function generateReply(userText, onToken) {
+  const messages = buildMessages(history, userText);
+  if (!generator) {
+    return fallbackStream(userText, onToken);
+  }
+  let full = '';
+  const streamer = new TextStreamer(generator.tokenizer, {
+    skip_prompt: true,
+    skip_special_tokens: true,
+    callback_function: (piece) => {
+      if (!piece) return;
+      full += piece;
+      onToken(piece);
+    },
+  });
+  await generator(messages, {
+    max_new_tokens: 150,
+    do_sample: true,
+    temperature: 0.7,
+    top_p: 0.85,
+    repetition_penalty: 1.1,
+    streamer,
+  });
+  return full;
+}
+
+async function handleSend() {
+  const text = inputEl.value.trim();
+  if (!text || busy) return;
+  inputEl.value = '';
+  autoGrow();
+
+  appendMessage('user', text);
+  busy = true;
+  sendBtn.disabled = true;
+  inputEl.disabled = true;
+
+  const bubble = appendMessage('bot', '');
+  bubble.classList.add('typing');
+  bubble.textContent = '晚风正在想怎么回你…';
+
+  let started = false;
+  let out = '';
+  const onToken = (piece) => {
+    if (!started) {
+      started = true;
+      bubble.textContent = '';
+      bubble.classList.remove('typing');
+    }
+    out += piece;
+    bubble.textContent = out;
+    scrollToBottom();
+  };
+
+  try {
+    const direct = directTimeAnswer(text);
+    if (direct) {
+      onToken(direct);
+    } else {
+      const reply = await generateReply(text, onToken);
+      if (!started) {
+        bubble.classList.remove('typing');
+        bubble.textContent = reply || '嗯，我在听。';
+        out = bubble.textContent;
+      }
+    }
+  } catch (e) {
+    console.error(e);
+    bubble.classList.remove('typing');
+    out = fallbackReply(text);
+    bubble.textContent = out;
+  }
+
+  bubble.classList.remove('typing');
+  // 危机兜底：补充热线
+  if (CRISIS_WORDS.some((w) => text.includes(w)) && !out.includes('12356') && !out.includes('400-161-9995')) {
+    out += CRISIS_SUFFIX;
+    bubble.textContent = out;
+  }
+
+  history.push({ role: 'user', content: text });
+  history.push({ role: 'assistant', content: out });
+  if (history.length > 12) history = history.slice(-12);
+
+  busy = false;
+  inputEl.disabled = false;
+  sendBtn.disabled = false;
+  inputEl.focus();
+  scrollToBottom();
+}
+
+// ------------------------------ 输入框 ------------------------------
+function autoGrow() {
+  inputEl.style.height = 'auto';
+  inputEl.style.height = Math.min(130, inputEl.scrollHeight) + 'px';
+}
+
+inputEl.addEventListener('input', autoGrow);
+inputEl.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    handleSend();
+  }
+});
+sendBtn.addEventListener('click', handleSend);
+
+// 开跑
+loadModel();

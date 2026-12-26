@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>晚风 · 陪你聊聊</title>
+  <meta name="description" content="晚风 —— 一个会安慰人的 AI 聊天机器人。模型在你的浏览器里本地运行，不上传任何对话。" />
+  <link rel="icon" href="./favicon.ico" />
+  <link rel="apple-touch-icon" href="./icon-192.png" />
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div class="app">
+    <header>
+      <img class="avatar" src="./icon-192.png" alt="晚风头像" />
+      <div class="title-wrap">
+        <h1>晚风</h1>
+        <div class="status"><span class="dot" id="dot"></span><span id="status-text">正在准备…</span></div>
+      </div>
+    </header>
+
+    <main id="chat" aria-live="polite"></main>
+
+    <footer>
+      <div class="input-row">
+        <textarea id="input" rows="1" placeholder="想说什么都可以，慢慢说…" disabled></textarea>
+        <button id="send" disabled>发送</button>
+      </div>
+      <div class="foot-note">模型在你的浏览器里本地运行 · 对话不会上传到任何服务器</div>
+    </footer>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
