@@ -115,8 +115,8 @@ function extractName(text) {
   if (m && looksLikeName(m[1])) return m[1];
   const cleaned = t
     .replace(/解释|理解|分析|解读|评价|看看|说说|测测|测评|测一下|一下|这个名字|名字|姓名|怎么样|如何|好不好|好听吗|好听|寓意|含义|意思|不懂|什么/g, ' ');
-  const frags = cleaned.match(/[\u4e00-\u9fa5]{2,4}/g) || [];
-  for (const f of frags) if (looksLikeName(f)) return f;
+  const frags = cleaned.match(/[\u4e00-\u9fa5]+/g) || [];
+  for (const f of frags) if (f.length >= 2 && f.length <= 4 && looksLikeName(f)) return f;
   return null;
 }
 
