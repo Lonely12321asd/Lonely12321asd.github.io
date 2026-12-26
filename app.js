@@ -134,7 +134,7 @@ const loadingCard = document.createElement('div');
 loadingCard.className = 'loading-card';
 loadingCard.innerHTML = `
   <h3>正在准备晚风…</h3>
-  <div id="load-msg">首次打开需要下载约 480MB 的模型文件（之后会缓存在你的浏览器里，再打开就很快）。</div>
+  <div id="load-msg">首次打开需要下载约 500MB 的模型文件（之后会缓存在你的浏览器里，再打开就很快）。</div>
   <div class="bar"><i id="load-bar"></i></div>
   <div class="hint" id="load-hint">下载完成后会在你本机的显卡/CPU 上运行，对话不会上传。</div>
 `;
@@ -186,9 +186,9 @@ async function loadModel() {
     const host = await pickRemoteHost();
     env.remoteHost = host;
     const hasGPU = typeof navigator !== 'undefined' && 'gpu' in navigator;
-    const attempts = [];
-    if (hasGPU) attempts.push({ device: 'webgpu', dtype: 'q4f16' });
-    attempts.push({ device: 'wasm', dtype: 'q8' });
+    // 0.5B 小模型在 q4f16 下质量太差（容易胡言乱语），统一用 q8 量化：精度够，CPU 上也跑得动
+    const attempts = [{ device: 'wasm', dtype: 'q8' }];
+    void hasGPU;
     let lastErr = null;
     for (const opt of attempts) {
       try {
