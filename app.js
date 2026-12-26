@@ -15,6 +15,15 @@ const MODEL_HOST_KEY = 'wanfeng_model_host';
 // 手机端算力有限：输出更短一些、历史带少一点，减少每次等待
 const IS_MOBILE = /Android|iPhone|iPad|iPod|Mobile|HarmonyOS/i.test((typeof navigator !== 'undefined' && navigator.userAgent) || '');
 
+// 手机端默认“极速模式”：不下载、不加载 600MB 大模型，直接用内置安慰话术 + 字典词库秒回，
+// 避免手机 CPU 慢、内存紧导致每次要等很久甚至卡死；想用本地 AI 模型时可在顶部提示卡里一键开启（会记住选择）。
+// 电脑浏览器始终走完整大模型，不受影响。
+const MOBILE_MODEL_KEY = 'wanfeng_mobile_model';
+function mobileModelEnabled() {
+  if (!IS_MOBILE) return true;
+  try { return localStorage.getItem(MOBILE_MODEL_KEY) === 'on'; } catch { return false; }
+}
+
 // ------------------------------ 模型下载：多线路 + 断线续传 ------------------------------
 const MODEL_HOSTS = ['https://hf-mirror.com', 'https://huggingface.co'];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -293,6 +302,12 @@ const DEFAULT_RULES = [
   '听起来你心里装着不少事。要不要跟我说说最让你放不下的那件？',
   '不用组织语言，想到什么说什么就好。我一直在。',
   '嗯，慢慢说，不着急。我想听听你的想法。',
+  '我在呢。不管事情大小，只要让你心里不舒服了，都可以跟我讲。',
+  '你愿意开口，就已经很好了。我在这儿，慢慢听你说。',
+  '有些话憋在心里会越憋越沉，说出来会轻一点。我在听。',
+  '听你这么说，我想多了解一点。可以再跟我讲讲吗？',
+  '不管发生什么，我都先站在你这边。你慢慢说，我听着。',
+  '嗯，我陪着你呢。你现在心里是什么感觉？',
 ];
 
 // 日常寒暄/闲聊的固定接话（比小模型瞎接自然得多）
@@ -618,6 +633,34 @@ function fallbackReply(text) {
   return ruleReply(text) || DEFAULT_RULES[Math.floor(Math.random() * DEFAULT_RULES.length)];
 }
 
+// 手机极速模式下的即时接话：笑声、附和、提问、普通陈述分别用更自然的话接住，不依赖大模型
+function lightReply(text) {
+  const t = (text || '').trim();
+  if (/^(哈{2,}|嘿{2,}|呵{2,}|嘻{2,}|笑死|哈哈哈|233+)/.test(t)) {
+    return pickOne([
+      '看你笑得这么开心，我也跟着高兴起来了。是遇到什么好玩的事了吗？',
+      '哈哈哈，被你的好心情感染到了。什么好事，也讲给我听听呀。',
+      '能笑出来真好。愿意的话，把好玩的事也说给我听听。',
+    ]);
+  }
+  if (/^(有意思|有趣|好玩|不错|挺好|真好|可以啊|好呀|行|嗯嗯|好的|哦+|原来如此|懂了|确实|真的吗|是吗|对呀|对啊|是)/.test(t)) {
+    return pickOne([
+      '嗯，我也觉得挺有意思的。你还想到了什么？',
+      '你这么说我挺开心的。愿意再多聊一点吗？',
+      '嗯嗯，我在听呢。然后呢？',
+      '看到了，我记着呢。你想继续聊这个，还是说说别的？',
+    ]);
+  }
+  if (/[？?]$/.test(t) || /(为什么|怎么办|是什么|能不能|可不可以|怎么才能|怎么回事)/.test(t)) {
+    return pickOne([
+      '这个问题我可能没法一下子讲清楚，不过我挺想听听你自己的看法。你是怎么想的？',
+      '我一时给不出特别准确的答案，但我在认真听。你问这个，是最近遇到什么让你在意的事了吗？',
+      '这个我想先听听你的想法——你心里更倾向哪一种？',
+    ]);
+  }
+  return pickOne(DEFAULT_RULES);
+}
+
 function trimText(s, n) {
   const t = String(s || '');
   return t.length > n ? t.slice(0, n) + '…' : t;
@@ -683,6 +726,31 @@ chatEl.appendChild(loadingCard);
 const addGreeting = () => {
   appendMessage('bot', '嗨，我是晚风。\n不管今天发生了什么，这里都可以慢慢说，我在听。');
 };
+
+// 手机端模式提示卡：显示当前是极速模式还是本地 AI 模型，可一键切换（刷新后生效，选择会记住）
+function appendModeCard() {
+  if (!IS_MOBILE) return;
+  const on = mobileModelEnabled();
+  const row = document.createElement('div');
+  row.className = 'mode-card';
+  const txt = document.createElement('div');
+  txt.className = 'mode-text';
+  txt.textContent = on
+    ? '🧠 本地 AI 模型已开启：回答更灵活，但首次要下载约 600MB，手机算力有限时会慢一些。'
+    : '⚡ 手机极速模式：内置安慰话术 + 字典词库，回复秒出、不卡顿、不占内存。';
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'mode-btn';
+  btn.textContent = on ? '切回极速模式' : '开启本地 AI 模型';
+  btn.addEventListener('click', () => {
+    try { localStorage.setItem(MOBILE_MODEL_KEY, on ? 'off' : 'on'); } catch { /* 忽略 */ }
+    location.reload();
+  });
+  row.appendChild(txt);
+  row.appendChild(btn);
+  chatEl.appendChild(row);
+  scrollToBottom();
+}
 
 function probeHost(host) {
   const ctrl = new AbortController();
@@ -770,6 +838,21 @@ function setupProgress(fromCache) {
 
 async function loadModel() {
   setStatus('正在准备…', '');
+  // 手机端默认极速模式：直接跳过 600MB 模型的下载和加载，打开就能聊
+  if (IS_MOBILE && !mobileModelEnabled()) {
+    generator = null;
+    loadingCard.remove();
+    addGreeting();
+    appendModeCard();
+    inputEl.disabled = false;
+    sendBtn.disabled = false;
+    inputEl.focus();
+    setStatus('极速模式 · 秒回', 'ready');
+    // 极速模式不下载模型，底部说明也换成对应的，避免误会
+    const foot = document.querySelector('.foot-note');
+    if (foot) foot.textContent = '⚡ 手机极速模式：不下载大模型，内置安慰话术 + 字典词库秒回 · 对话不会上传到任何服务器';
+    return;
+  }
   const bar = document.getElementById('load-bar');
   const msg = document.getElementById('load-msg');
   const tried = [];
@@ -820,6 +903,7 @@ async function loadModel() {
     try { localStorage.setItem(MODEL_HOST_KEY, loadedHost); } catch { /* 忽略 */ }
     loadingCard.remove();
     addGreeting();
+    appendModeCard();
     inputEl.disabled = false;
     sendBtn.disabled = false;
     inputEl.focus();
@@ -1001,6 +1085,9 @@ async function handleSend() {
       await speak(follow);
     } else if (ruleHit) {
       await speak(ruleHit);
+    } else if (IS_MOBILE && !generator) {
+      // 手机极速模式：不经过大模型，用内置接话直接秒回
+      await speak(lightReply(text));
     } else {
       const bare = (x) => (x || '').replace(/[\s，。！？,.!?~…、；;：:"'「」“”()（）]/g, '');
       const prevBot = [...history].reverse().find((m) => m.role === 'assistant');

@@ -377,6 +377,36 @@ button#send:disabled { opacity: 0.5; cursor: not-allowed; }
   .desktop-row { margin-bottom: 6px; }
 }
 
+/* 手机端模式提示卡（极速模式 / 本地 AI 模型切换） */
+.mode-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 12px 10px 12px;
+  padding: 8px 10px;
+  background: #fffdf9;
+  border: 1px dashed var(--line);
+  border-radius: 12px;
+  font-size: 12px;
+  color: var(--sub);
+  line-height: 1.5;
+}
+.mode-text { flex: 1; min-width: 0; }
+.mode-btn {
+  flex-shrink: 0;
+  border: 1px solid var(--accent);
+  background: #fff;
+  color: var(--accent-dark);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 5px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  font-family: inherit;
+}
+.mode-btn:hover, .mode-btn:active { background: var(--accent); color: #fff; }
+
 /* 更新提示条 */
 .update-tip {
   position: absolute;
