@@ -169,6 +169,54 @@ function smallTalkReply(text) {
   return null;
 }
 
+// 短回复承接：上一句在问「想不想 / 要不要 / 愿不愿意…」，用户只回「想 / 好 / 嗯 / 不想」时顺着上一句接住，不换话题
+const FOLLOW_AFFIRM_RE = /^(想|想啊|想听|想的|要|要啊|要听|好啊|好呀|好|好的|好哒|行|行啊|可以|可以啊|嗯|嗯嗯|嗯呢|嗯呐|当然|当然想|当然要|愿意|愿意啊|说说|讲讲|讲吧|你说|你讲|听|听听|想了解|想了解下|来吧|那当然)[呀啊哦啦吧呢嘛哈～~！!。.，,？?\s]*$/;
+const FOLLOW_REFUSE_RE = /^(不想|不想说|不想讲|不想聊|不想听|不要|不用|不用了|算了|不了|先不|先不说|懒得说|不想提)[呀啊哦啦吧呢嘛哈～~！!。.，,？?\s]*$/;
+const FOLLOW_VAGUE_RE = /^(没什么|没啥|不知道|没|没有)[呀啊哦啦吧呢嘛哈～~！!。.，,？?\s]*$/;
+const FOLLOW_CONTINUE_RE = /^(然后呢|后来呢|接着呢|接着说|继续|真的吗|是吗|真的)[呀啊哦啦吧呢嘛哈～~！!。.，,？?\s]*$/;
+const FOLLOW_ADVICE_WORDS = ['好不好', '行不行', '去休息', '早点睡', '早点休息', '喝点水', '歇一会儿', '歇一歇', '深呼吸', '睡一觉'];
+function pickOne(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
+
+function followupReply(text, hist) {
+  const t = (text || '').trim();
+  if (!t || t.length > 8) return null;
+  let lastBot = '';
+  for (let i = hist.length - 1; i >= 0 && i >= hist.length - 10; i--) {
+    if (hist[i].role === 'assistant' && (hist[i].content || '').trim()) { lastBot = hist[i].content.trim(); break; }
+  }
+  if (!lastBot) return null;
+  const tail = lastBot.slice(-100);
+  const asked = lastBot.includes('？') || lastBot.includes('?') || ['想不想', '要不要', '愿不愿意', '好不好', '行不行', '可以吗', '想听'].some((k) => lastBot.includes(k));
+  if (FOLLOW_AFFIRM_RE.test(t)) {
+    if (!asked) return null;
+    if (FOLLOW_ADVICE_WORDS.some((k) => tail.includes(k)) && !['讲讲', '说说', '聊聊', '故事'].some((k) => tail.includes(k))) {
+      return pickOne(['好，听你的，慢慢来。我就在这儿陪着你。', '嗯，那就先这样。你照顾好自己，我一直在。']);
+    }
+    if (tail.includes('名字') && ['故事', '讲讲', '说说', '聊聊', '来历', '由来'].some((k) => tail.includes(k))) {
+      return pickOne(['好呀，我听着呢。这个名字背后有什么故事，你慢慢讲，想到哪说到哪就行。', '嗯，你说，我认真听。这个名字是怎么来的？']);
+    }
+    if (tail.includes('故事') || ['讲讲', '说说', '聊聊', '告诉我', '分享'].some((k) => tail.includes(k))) {
+      return pickOne(['好呀，我认真听着呢，你慢慢讲，想到哪说到哪就行。', '嗯，你说，我这儿听着呢，不着急。']);
+    }
+    if (['今天过得', '最近怎么样', '过得怎么样', '还好吗', '开心吗'].some((k) => tail.includes(k))) {
+      return pickOne(['嗯，我在听呢。你慢慢说，今天都发生了什么？', '好呀，我陪着你，你想到什么就说什么。']);
+    }
+    return pickOne(['好呀，我在听，你慢慢说。', '嗯，你说，我认真听着呢。', '好，那我陪着你，你想到哪说到哪就好。']);
+  }
+  if (FOLLOW_REFUSE_RE.test(t)) {
+    if (!asked) return null;
+    return pickOne(['没关系，不想说就不说，不用勉强自己。我就在这儿陪你待一会儿。', '好，不勉强你。那我们先不说这个，你想安静待一会儿，还是随便聊点轻松的？', '没事，不想讲也没关系。你想说话的时候再开口，我一直在。']);
+  }
+  if (FOLLOW_VAGUE_RE.test(t)) {
+    if (!asked) return null;
+    return pickOne(['没关系，想不到说什么也没事。想到什么再告诉我就好，我陪着你。', '嗯，不知道也没关系。那我们就随便聊聊，你最近还好吗？']);
+  }
+  if (FOLLOW_CONTINUE_RE.test(t) && lastBot.length >= 6) {
+    return pickOne(['嗯，你接着说，我听着呢。', '我在这儿呢，你慢慢讲下去就好。']);
+  }
+  return null;
+}
+
 // ------------------------------ 名字解读（0.6B 小模型不会分析名字，这里用常用名字用字库来答） ------------------------------
 const NAMECHAR = {
   // 才智、气质
@@ -691,7 +739,8 @@ async function handleSend() {
     const nameAns = direct ? null : nameAnalysisReply(text);
     const dictAns = (direct || nameAns) ? null : await dictLookupReply(text);
     const small = (direct || nameAns || dictAns) ? null : smallTalkReply(text);
-    const ruleHit = (direct || nameAns || dictAns || small) ? null : ruleReply(text);
+    const follow = (direct || nameAns || dictAns || small) ? null : followupReply(text, history);
+    const ruleHit = (direct || nameAns || dictAns || small || follow) ? null : ruleReply(text);
     if (direct) {
       await speak(direct);
     } else if (nameAns) {
@@ -700,6 +749,8 @@ async function handleSend() {
       await speak(dictAns);
     } else if (small) {
       await speak(small);
+    } else if (follow) {
+      await speak(follow);
     } else if (ruleHit) {
       await speak(ruleHit);
     } else {
