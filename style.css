@@ -230,6 +230,19 @@ h1 {
 
 .retry-btn:hover { background: var(--accent-dark); }
 
+.load-escape {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+  color: var(--sub);
+  font-size: 12.5px;
+}
+.load-escape .mode-btn { padding: 6px 12px; font-size: 12.5px; }
+
 /* 输入区 */
 footer {
   flex-shrink: 0;

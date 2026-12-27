@@ -9,9 +9,25 @@ env.allowLocalModels = false;
 env.useBrowserCache = true;
 env.backends.onnx.wasm.wasmPaths = VENDOR_BASE;
 
-// 模型缓存：transformers.js 会把下载过的模型文件存进浏览器 Cache Storage 的 "transformers-cache"（重启、更新版本都保留）
+// 模型缓存：小文件（config/tokenizer 等）放浏览器 Cache Storage；600MB 的权重文件优先放
+// Origin Private File System（OPFS），边下边写、不占内存、支持跨次断点续传，也避免 transformers.js
+// 再把整份 600MB 拷进 Cache Storage（手机内存会翻倍甚至卡死）。
 const MODEL_CACHE_NAME = 'transformers-cache';
 const MODEL_HOST_KEY = 'wanfeng_model_host';
+const MODEL_WEIGHT_FILE = 'onnx/model_quantized.onnx';
+const MODEL_WEIGHT_BYTES = 617687575; // Qwen3-0.6B q8 权重精确大小（约 589MB）
+const OPFS_DIR = 'wanfeng-model';
+const OPFS_WEIGHT = 'qwen3-0.6b-q8.onnx';
+const OPFS_FLUSH_BYTES = 8 * 1024 * 1024; // 每写入 8MB 落盘一次，断网/杀后台最多丢 8MB
+const hasOPFS = !!(typeof navigator !== 'undefined' && navigator.storage && typeof navigator.storage.getDirectory === 'function');
+const formatMB = (bytes) => (bytes / 1048576).toFixed(1);
+const modelWeightUrl = (host) => `${host}/${MODEL_ID}/resolve/main/${MODEL_WEIGHT_FILE}`;
+const isWeightUrl = (u) => {
+  try {
+    const x = new URL(u, location.href);
+    return x.pathname.includes(`/${MODEL_ID}/resolve/`) && x.pathname.endsWith('/' + MODEL_WEIGHT_FILE);
+  } catch { return false; }
+};
 // 手机端算力有限：输出更短一些、历史带少一点，减少每次等待
 const IS_MOBILE = /Android|iPhone|iPad|iPod|Mobile|HarmonyOS/i.test((typeof navigator !== 'undefined' && navigator.userAgent) || '');
 
@@ -38,26 +54,48 @@ const isModelFileUrl = (u) => {
 
 // 给模型文件下载加“断线自动续传”：手机切网、锁屏、信号差导致下载中断时，
 // 用 Range 请求从已经下到的字节处接着下载，而不是把整个 600MB 从头再来。
-function fetchModelWithResume(url, init = {}) {
+// startOffset 用于跨次续传：OPFS 里已经写了多少字节，就从多少字节开始要。
+function fetchModelWithResume(url, init = {}, startOffset = 0) {
   const userSignal = init.signal || null;
   const STALL_MS = 45000;
   return new Promise((resolve, reject) => {
     if (userSignal && userSignal.aborted) { reject(new DOMException('Aborted', 'AbortError')); return; }
-    let received = 0;          // 已经拿到的字节数
-    let resumesLeft = 10;      // 断流续传机会
+    let received = Math.max(0, Number(startOffset) || 0); // 已经拿到的字节数（文件内偏移）
+    let resumesLeft = 30;      // 断流续传机会
     let startTries = 0;        // 开头就连不上时的重试次数
     let activeCtrl = null;
     let currentReader = null;
+    const isHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden';
+    const onAbort = () => {
+      try { activeCtrl?.abort(); } catch { /* 忽略 */ }
+      try { currentReader?.cancel(new DOMException('Aborted', 'AbortError')); } catch { /* 忽略 */ }
+    };
+    if (userSignal) userSignal.addEventListener('abort', onAbort, { once: true });
+    const done = () => { if (userSignal) userSignal.removeEventListener('abort', onAbort); };
 
-    const connect = async (useRange) => {
+    // 停顿计时：页面切到后台/锁屏时不算“断网”，回到前台后继续计时
+    const armStall = (onTimeout) => {
+      let timer = 0;
+      const tick = () => {
+        timer = setTimeout(() => {
+          if (userSignal && userSignal.aborted) { onTimeout(new DOMException('Aborted', 'AbortError')); return; }
+          if (isHidden()) { tick(); return; }
+          onTimeout(new Error('下载停滞超时'));
+        }, STALL_MS);
+      };
+      tick();
+      return () => clearTimeout(timer);
+    };
+
+    const connect = async () => {
       const ctrl = new AbortController();
       activeCtrl = ctrl;
       const headers = new Headers(init.headers || {});
-      if (useRange && received > 0) headers.set('Range', `bytes=${received}-`);
-      const timer = setTimeout(() => ctrl.abort(), STALL_MS);
+      if (received > 0) headers.set('Range', `bytes=${received}-`);
+      const stopTimer = armStall(() => { try { ctrl.abort(); } catch { /* 忽略 */ } });
       try {
         return await nativeFetch(url, { ...init, headers, signal: ctrl.signal });
-      } finally { clearTimeout(timer); }
+      } finally { stopTimer(); }
     };
 
     const pump = async (firstRes, controller) => {
@@ -65,58 +103,66 @@ function fetchModelWithResume(url, init = {}) {
       while (true) {
         const clen = Number(res.headers.get('Content-Length') || 0);
         const expected = clen > 0 ? received + clen : 0;
-        if (!res.body) { try { controller.close(); } catch { /* 忽略 */ } return; }
+        if (!res.body) { try { controller.close(); } catch { /* 忽略 */ } done(); return; }
         const reader = res.body.getReader();
         currentReader = reader;
-        let timer = 0;
+        let stopTimer = () => {};
         try {
           while (true) {
-            const chunk = await Promise.race([
-              reader.read(),
-              new Promise((_, rej) => {
-                timer = setTimeout(() => {
-                  try { activeCtrl?.abort(); } catch { /* 忽略 */ }
-                  rej(new Error('下载停滞超时'));
-                }, STALL_MS);
-              }),
-            ]);
-            clearTimeout(timer);
+            if (userSignal && userSignal.aborted) throw new DOMException('Aborted', 'AbortError');
+            const chunk = await new Promise((resolveChunk, rejectChunk) => {
+              stopTimer = armStall((err) => { try { activeCtrl?.abort(); } catch { /* 忽略 */ } rejectChunk(err); });
+              reader.read().then(resolveChunk, rejectChunk);
+            });
+            stopTimer();
             if (chunk.done) {
               // 有的代理会“提前正常结束”但字节数不够，按断流处理
               if (expected > 0 && received < expected) throw new Error('下载不完整');
               try { controller.close(); } catch { /* 忽略 */ }
+              done();
               return;
             }
             received += chunk.value.byteLength;
             controller.enqueue(chunk.value);
           }
         } catch (err) {
-          clearTimeout(timer);
+          stopTimer();
           try { await reader.cancel(err); } catch { /* 忽略 */ }
-          if (userSignal && userSignal.aborted) { try { controller.error(err); } catch { /* 忽略 */ } return; }
-          if (resumesLeft-- <= 0) { try { controller.error(err); } catch { /* 忽略 */ } return; }
+          if (userSignal && userSignal.aborted) {
+            try { controller.error(new DOMException('Aborted', 'AbortError')); } catch { /* 忽略 */ }
+            done(); return;
+          }
+          if (resumesLeft-- <= 0) { try { controller.error(err); } catch { /* 忽略 */ } done(); return; }
           await sleep(800);
           // 重新连接，带 Range 从 received 处接着下
           while (true) {
+            if (userSignal && userSignal.aborted) {
+              try { controller.error(new DOMException('Aborted', 'AbortError')); } catch { /* 忽略 */ }
+              done(); return;
+            }
             let r2 = null;
             try {
-              r2 = await connect(true);
+              r2 = await connect();
             } catch (e2) {
+              if (userSignal && userSignal.aborted) {
+                try { controller.error(new DOMException('Aborted', 'AbortError')); } catch { /* 忽略 */ }
+                done(); return;
+              }
               if (resumesLeft-- > 0) { await sleep(1500); continue; }
               try { controller.error(e2); } catch { /* 忽略 */ }
-              return;
+              done(); return;
             }
             if (!r2.ok) {
               try { await r2.body?.cancel(); } catch { /* 忽略 */ }
               if ((r2.status === 429 || r2.status >= 500) && resumesLeft-- > 0) { await sleep(1500); continue; }
               try { controller.error(new Error(`HTTP ${r2.status}`)); } catch { /* 忽略 */ }
-              return;
+              done(); return;
             }
             if (r2.status !== 206) {
               // 这个线路不支持断点续传：只能让上层重新整份下载
               try { await r2.body?.cancel(); } catch { /* 忽略 */ }
               try { controller.error(new Error('该线路不支持断点续传')); } catch { /* 忽略 */ }
-              return;
+              done(); return;
             }
             const cr = r2.headers.get('Content-Range') || '';
             const m = cr.match(/bytes\s+(\d+)-/);
@@ -124,7 +170,7 @@ function fetchModelWithResume(url, init = {}) {
             try { await r2.body?.cancel(); } catch { /* 忽略 */ }
             if (resumesLeft-- > 0) { await sleep(800); continue; }
             try { controller.error(new Error('断点位置不一致')); } catch { /* 忽略 */ }
-            return;
+            done(); return;
           }
         }
       }
@@ -134,20 +180,26 @@ function fetchModelWithResume(url, init = {}) {
       let first = null;
       while (true) {
         try {
-          first = await connect(false);
+          first = await connect();
         } catch (e) {
-          if (userSignal && userSignal.aborted) { reject(new DOMException('Aborted', 'AbortError')); return; }
-          if (startTries++ < 3) { await sleep(900 * startTries); continue; }
-          reject(e); return;
+          if (userSignal && userSignal.aborted) { done(); reject(new DOMException('Aborted', 'AbortError')); return; }
+          if (startTries++ < 5) { await sleep(900 * startTries); continue; }
+          done(); reject(e); return;
         }
         if (!first.ok) {
-          if ((first.status === 429 || first.status >= 500) && startTries++ < 3) {
+          if ((first.status === 429 || first.status >= 500) && startTries++ < 5) {
             try { await first.body?.cancel(); } catch { /* 忽略 */ }
             await sleep(1400 * startTries);
             continue;
           }
-          resolve(first); // 404 等状态码原样交给 transformers.js 处理
+          done(); resolve(first); // 404 等状态码原样交给上层处理
           return;
+        }
+        // 续传时服务器忽略了 Range，返回了整份文件：从头开始，避免把文件拼坏
+        if (received > 0 && first.status !== 206) {
+          try { await first.body?.cancel(); } catch { /* 忽略 */ }
+          received = 0;
+          continue;
         }
         break;
       }
@@ -156,11 +208,197 @@ function fetchModelWithResume(url, init = {}) {
       if (headers.has('content-encoding')) { headers.delete('content-encoding'); headers.delete('content-length'); }
       const stream = new ReadableStream({
         start(controller) { pump(first, controller); },
-        cancel(reason) { try { currentReader?.cancel(reason); } catch { /* 忽略 */ } },
+        cancel(reason) {
+          try { activeCtrl?.abort(); } catch { /* 忽略 */ }
+          try { currentReader?.cancel(reason); } catch { /* 忽略 */ }
+          done();
+        },
       });
       resolve(new Response(stream, { status: 200, statusText: 'OK', headers }));
     })();
   });
+}
+
+// ------------------------------ 大模型文件的本机存储（OPFS） ------------------------------
+let _modelCachePromise = null;
+function openModelCache() {
+  if (typeof caches === 'undefined') return Promise.resolve(null);
+  if (!_modelCachePromise) _modelCachePromise = caches.open(MODEL_CACHE_NAME).catch(() => null);
+  return _modelCachePromise;
+}
+
+async function getOpfsWeightHandle(create) {
+  if (!hasOPFS) return null;
+  try {
+    const root = await navigator.storage.getDirectory();
+    const dir = await root.getDirectoryHandle(OPFS_DIR, { create });
+    return await dir.getFileHandle(OPFS_WEIGHT, { create });
+  } catch { return null; }
+}
+
+async function getOpfsWeightSize() {
+  const h = await getOpfsWeightHandle(false);
+  if (!h) return 0;
+  try { return (await h.getFile()).size; } catch { return 0; }
+}
+
+async function opfsWeightResponse() {
+  const h = await getOpfsWeightHandle(false);
+  if (!h) return null;
+  try {
+    const f = await h.getFile();
+    if (f.size !== MODEL_WEIGHT_BYTES) return null;
+    return new Response(f.stream(), {
+      status: 200,
+      statusText: 'OK',
+      headers: { 'Content-Length': String(f.size), 'Content-Type': 'application/octet-stream' },
+    });
+  } catch { return null; }
+}
+
+// 交给 transformers.js 的自定义缓存：
+// - 600MB 权重：从 OPFS 按需流式读取（只读一次进内存，不再被拷贝进 Cache Storage）
+// - 其他小文件：照旧放浏览器 Cache Storage 的 transformers-cache
+const customModelCache = {
+  async match(req) {
+    const url = typeof req === 'string' ? req : (req && req.url) || '';
+    if (isWeightUrl(url)) return await opfsWeightResponse();
+    const c = await openModelCache();
+    return c ? await c.match(req) : undefined;
+  },
+  async put(req, resp) {
+    const url = typeof req === 'string' ? req : (req && req.url) || '';
+    if (isWeightUrl(url)) return; // 大文件由下面的边下边写逻辑自己管理
+    const c = await openModelCache();
+    if (c) await c.put(req, resp.clone());
+  },
+};
+if (hasOPFS) {
+  env.useCustomCache = true;
+  env.customCache = customModelCache;
+  env.useBrowserCache = false;
+}
+
+// 边下载边写进 OPFS：内存里只留当前这一小块数据，手机不会因为 600MB 模型把内存撑爆；
+// 每 8MB 落盘一次，断开/杀后台再打开还能从断点继续。
+async function downloadWeightToOPFS(host, onProgress, signal) {
+  const handle = await getOpfsWeightHandle(true);
+  if (!handle) throw new Error('当前浏览器不支持本机大文件存储，请换 Chrome / Edge 或系统 WebView 再试');
+  let existing = 0;
+  try { existing = (await handle.getFile()).size; } catch { /* 忽略 */ }
+  if (existing === MODEL_WEIGHT_BYTES) {
+    onProgress?.(MODEL_WEIGHT_BYTES, MODEL_WEIGHT_BYTES, { fromCache: true });
+    return;
+  }
+  if (existing > MODEL_WEIGHT_BYTES) {
+    const w = await handle.createWritable();
+    try { await w.truncate(0); } finally { try { await w.close(); } catch { /* 忽略 */ } }
+    existing = 0;
+  }
+  let received = existing;
+  onProgress?.(received, MODEL_WEIGHT_BYTES, { resumeFrom: existing });
+  let writable = await handle.createWritable({ keepExistingData: true });
+  await writable.seek(received);
+  let sinceFlush = 0;
+  const flush = async () => {
+    await writable.close();
+    writable = await handle.createWritable({ keepExistingData: true });
+    await writable.seek(received);
+    sinceFlush = 0;
+  };
+  const url = modelWeightUrl(host);
+  let outerTries = 0;
+  try {
+    while (received < MODEL_WEIGHT_BYTES) {
+      try {
+        const res = await fetchModelWithResume(url, { signal }, received);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        if (!res.body) throw new Error('模型响应为空');
+        const reader = res.body.getReader();
+        while (true) {
+          if (signal && signal.aborted) throw new DOMException('Aborted', 'AbortError');
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value || !value.byteLength) continue;
+          if (received + value.byteLength > MODEL_WEIGHT_BYTES) {
+            const keep = MODEL_WEIGHT_BYTES - received;
+            if (keep > 0) { await writable.write(value.subarray(0, keep)); received += keep; sinceFlush += keep; }
+            break;
+          }
+          await writable.write(value);
+          received += value.byteLength;
+          sinceFlush += value.byteLength;
+          onProgress?.(received, MODEL_WEIGHT_BYTES, {});
+          if (sinceFlush >= OPFS_FLUSH_BYTES) await flush();
+        }
+        if (received >= MODEL_WEIGHT_BYTES) break;
+        throw new Error('模型下载提前结束');
+      } catch (err) {
+        if (signal && signal.aborted) throw err;
+        if (err && err.name === 'QuotaExceededError') throw new Error('手机剩余存储空间不足，至少需要约 1GB 可用空间');
+        try { await flush(); } catch { /* 忽略 */ }
+        outerTries++;
+        if (outerTries >= 15) throw err;
+        await sleep(Math.min(5000, 1000 * Math.min(outerTries, 5)));
+      }
+    }
+    await writable.close();
+  } catch (err) {
+    try { await writable.close(); } catch { /* 忽略 */ }
+    throw err;
+  }
+  onProgress?.(MODEL_WEIGHT_BYTES, MODEL_WEIGHT_BYTES, { done: true });
+}
+
+// 老浏览器/不支持 OPFS 时的兜底：仍然边下边写进 Cache Storage，避免先把 600MB 全部读进内存
+async function precacheWeightToCache(host, onProgress, signal) {
+  const cache = await openModelCache();
+  if (!cache) return false;
+  const url = modelWeightUrl(host);
+  let hit = null;
+  try { hit = await cache.match(url); } catch { /* 忽略 */ }
+  if (hit) {
+    const len = Number(hit.headers.get('Content-Length') || 0) || MODEL_WEIGHT_BYTES;
+    try { await hit.body?.cancel(); } catch { /* 忽略 */ }
+    onProgress?.(len, len, { fromCache: true });
+    return true;
+  }
+  const res = await fetchModelWithResume(url, { signal }, 0);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.body) throw new Error('模型响应为空');
+  const total = Number(res.headers.get('Content-Length') || 0) || MODEL_WEIGHT_BYTES;
+  let loaded = 0;
+  const counter = new TransformStream({
+    transform(chunk, controller) {
+      loaded += chunk.byteLength;
+      onProgress?.(loaded, total, {});
+      controller.enqueue(chunk);
+    },
+    flush() { onProgress?.(loaded, total, { done: true }); },
+  });
+  const toCache = new Response(res.body.pipeThrough(counter), { status: 200, statusText: 'OK', headers: res.headers });
+  try {
+    await cache.put(url, toCache);
+  } catch (err) {
+    try { await cache.delete(url); } catch { /* 忽略 */ }
+    if (err && err.name === 'QuotaExceededError') throw new Error('手机剩余存储空间不足，至少需要约 1GB 可用空间');
+    throw err;
+  }
+  return true;
+}
+
+async function checkStorageRoom() {
+  if (!navigator.storage || !navigator.storage.estimate) return '';
+  try {
+    const est = await Promise.race([navigator.storage.estimate(), sleep(1200)]);
+    if (est && est.quota && typeof est.usage === 'number') {
+      const free = est.quota - est.usage;
+      if (free > 0 && free < 1024 * 1024 * 1024) {
+        return `手机剩余可用存储空间不足（约 ${Math.max(0, Math.round(free / 1048576))}MB），本地模型至少需要约 1GB，请先清理空间，或改用云端 AI / 极速模式`;
+      }
+    }
+  } catch { /* 忽略 */ }
+  return '';
 }
 
 // 只拦截模型仓库的文件请求；其他请求（页面、字典、库）完全不受影响
@@ -827,7 +1065,7 @@ const loadingCard = document.createElement('div');
 loadingCard.className = 'loading-card';
 loadingCard.innerHTML = `
   <h3>正在准备晚风…</h3>
-  <div id="load-msg">首次打开会把约 600MB 的模型下载并保存到你的手机/电脑本机（只需一次）；以后打开和版本更新都不会重新下载。</div>
+  <div id="load-msg">首次打开会把约 590MB 的模型下载并保存到你的手机/电脑本机（只需一次）；以后打开和版本更新都不会重新下载。</div>
   <div class="bar"><i id="load-bar"></i></div>
   <div class="hint" id="load-hint">下载完成后会在你本机的显卡/CPU 上运行，对话不会上传。</div>
 `;
@@ -848,7 +1086,7 @@ function appendModeCard() {
     txt.textContent = '☁️ 云端 AI 已开启：任何问题都能回答，通常 1～2 秒开始出字；没网或超时会自动用内置话术秒回。对话会发送给你选择的 AI 服务商。';
   } else if (localOn) {
     txt.textContent = IS_MOBILE
-      ? '🧠 本地 AI 模型已开启：回答更灵活，但首次要下载约 600MB，手机算力有限时会慢一些。'
+      ? '🧠 本地 AI 模型已开启：首次会把约 590MB 模型保存到手机（只需一次，之后不再下载）；手机算力有限，回答会比极速/云端慢一些。'
       : '💻 本地 AI 模型已开启：回答完全在本机运行、不上传对话；想“什么问题都能答、秒回”，也可以接入云端 AI。';
   } else {
     txt.textContent = '⚡ 极速模式：内置安慰话术 + 字典词库，秒回不卡；想“什么问题都能答”，推荐接入云端 AI。';
@@ -877,7 +1115,7 @@ function appendModeCard() {
     }));
   } else if (IS_MOBILE) {
     btns.appendChild(mk('☁️ 接入云端 AI（推荐）', '', openCloudPanel));
-    btns.appendChild(mk('开启本地模型（较慢）', 'ghost', () => {
+    btns.appendChild(mk('开启本地模型（约 590MB，建议 WiFi）', 'ghost', () => {
       try { localStorage.setItem(MOBILE_MODEL_KEY, 'on'); } catch { /* 忽略 */ }
       location.reload();
     }));
@@ -1040,12 +1278,23 @@ function probeHost(host) {
     .finally(() => clearTimeout(timer));
 }
 
-// 看看本机缓存里模型保存到哪一步了：
-// - complete=true 说明大文件 model_quantized.onnx 已经完整下载并缓存好，打开时不用再联网下载
-// - complete=false 说明只有部分小文件（上次下载到一半断了），不能当成“已部署”
-// （保持模型 URL 一致才能命中本机缓存，所以还要把上次用的下载源带回来）
+// 看看本机保存的模型到哪一步了：
+// - 大文件 model_quantized.onnx 在 OPFS 里（支持跨次断点续传），老环境在 Cache Storage 里
+// - 小文件（config.json / tokenizer.json）在 Cache Storage 的 transformers-cache 里
 async function detectCachedModel() {
-  const out = { host: '', complete: false, hasAny: false };
+  const out = { host: '', complete: false, hasAny: false, weightBytes: 0, opfsComplete: false };
+  let weightBytes = 0;
+  if (hasOPFS) { try { weightBytes = await getOpfsWeightSize(); } catch { /* 忽略 */ } }
+  out.weightBytes = weightBytes;
+  out.opfsComplete = weightBytes === MODEL_WEIGHT_BYTES;
+  let saved = '';
+  try { saved = localStorage.getItem(MODEL_HOST_KEY) || ''; } catch { /* 忽略 */ }
+  if (out.opfsComplete) {
+    out.hasAny = true;
+    out.host = MODEL_HOSTS.includes(saved) ? saved : MODEL_HOSTS[0];
+  } else if (weightBytes > 0) {
+    out.hasAny = true;
+  }
   if (typeof caches === 'undefined') return out;
   try {
     if (!(await caches.has(MODEL_CACHE_NAME))) return out;
@@ -1055,30 +1304,31 @@ async function detectCachedModel() {
     out.hasAny = true;
     // 优先以“大模型文件”所在的源为准（它完整存在才说明模型真的下好了）
     const onnxKey = keys.find((u) => /\/onnx\/model[^/]*\.onnx(\?|$)/.test(u));
-    out.host = new URL(onnxKey || keys[0]).origin;
+    if (!out.host) out.host = new URL(onnxKey || keys[0]).origin;
     const hasConfig = keys.some((u) => /\/config\.json(\?|$)/.test(u));
     const hasTok = keys.some((u) => /\/tokenizer\.json(\?|$)/.test(u));
-    out.complete = !!onnxKey && hasConfig && hasTok;
+    out.complete = (out.opfsComplete || !!onnxKey) && hasConfig && hasTok;
     return out;
   } catch { return out; }
 }
 
-// 选出这一轮要依次尝试的下载线路（全部探一遍，能连上的按速度排前面，连不上的放最后兜底）
+// 选出这一轮要依次尝试的下载线路（不能直接读本机时，把所有线路都探一遍，能连上的按速度排前面）
 async function pickRemoteHosts(info) {
+  const order = [];
+  const push = (h) => { if (h && MODEL_HOSTS.includes(h) && !order.includes(h)) order.push(h); };
+  // 本机已有完整模型：不用再探测网络，离线也能直接打开
+  if (info.complete) {
+    push(info.host);
+    MODEL_HOSTS.forEach(push);
+    return { order, reachable: [] };
+  }
   const probed = await Promise.all(MODEL_HOSTS.map(async (h) => ({ h, ms: await probeHost(h) })));
   const reachable = probed.filter((x) => x.ms >= 0).sort((a, b) => a.ms - b.ms).map((x) => x.h);
   let saved = '';
   try { saved = localStorage.getItem(MODEL_HOST_KEY) || ''; } catch { /* 忽略 */ }
-  const order = [];
-  const push = (h) => { if (h && MODEL_HOSTS.includes(h) && !order.includes(h)) order.push(h); };
-  if (info.host) {
-    if (info.complete) {
-      // 模型已在本机：优先原下载源，直接命中缓存，不联网下载
-      push(info.host);
-    } else if (reachable.includes(info.host)) {
-      // 上次下到一半：原下载源还连得上就继续，剩下没下完的会接着补
-      push(info.host);
-    }
+  if (info.host && (reachable.includes(info.host) || info.weightBytes > 0)) {
+    // 上次下到一半（OPFS 里有断点）：原下载源还连得上就优先接着下
+    push(info.host);
   }
   if (saved && reachable.includes(saved)) push(saved);
   reachable.forEach(push);
@@ -1090,25 +1340,193 @@ function hostLabel(host) {
   return host.includes('hf-mirror') ? '国内镜像 hf-mirror.com' : 'HuggingFace 官方源';
 }
 
-function setupProgress(fromCache) {
-  const files = new Map();
+// ------------------------------ 部署进度（下载 → 保存 → 读入内存 → 初始化） ------------------------------
+let loadProgress = null;
+let loadTicker = null;
+
+function startLoadProgress(fromCache) {
+  stopLoadTicker();
+  loadProgress = {
+    fromCache: !!fromCache,
+    phase: fromCache ? 'read' : 'download',
+    weightLoaded: 0,
+    weightTotal: MODEL_WEIGHT_BYTES,
+    speed: 0,
+    lastAt: 0,
+    lastBytes: 0,
+    lastRenderAt: 0,
+    resumeFrom: 0,
+    readPct: 0,
+    initCreep: 0,
+    startedAt: Date.now(),
+  };
+}
+function stopLoadTicker() {
+  if (loadTicker) { clearInterval(loadTicker); loadTicker = null; }
+}
+function startLoadTicker() {
+  stopLoadTicker();
+  loadTicker = setInterval(() => {
+    if (!loadProgress) return;
+    if (loadProgress.phase === 'prepare' || loadProgress.phase === 'read' || loadProgress.phase === 'init') {
+      renderLoadProgress();
+    }
+  }, 1000);
+}
+function setProgressPhase(phase) {
+  if (!loadProgress) return;
+  loadProgress.phase = phase;
+  if (phase === 'init') loadProgress.initCreep = loadProgress.fromCache ? 82 : 93;
+  renderLoadProgress();
+}
+function renderLoadProgress() {
+  const st = loadProgress;
+  if (!st) return;
+  const bar = document.getElementById('load-bar');
+  const msg = document.getElementById('load-msg');
+  const hint = document.getElementById('load-hint');
+  const elapsed = Math.max(0, Math.round((Date.now() - st.startedAt) / 1000));
+  let pct = 0;
+  let text = '';
+  let status = '';
+  let hintText = '';
+  if (st.phase === 'download') {
+    const ratio = st.weightTotal ? Math.min(1, st.weightLoaded / st.weightTotal) : 0;
+    pct = Math.round(ratio * 75);
+    const speedTxt = st.speed >= 0.05 ? `，约 ${st.speed.toFixed(1)}MB/s` : '';
+    const remain = st.speed >= 0.05 && st.weightTotal > st.weightLoaded
+      ? `，预计还需 ${Math.max(1, Math.ceil((st.weightTotal - st.weightLoaded) / 1048576 / st.speed))} 秒`
+      : '';
+    text = st.resumeFrom > 0
+      ? `首次部署 ①/③ 接着上次断点继续下载：${pct}%（已下 ${formatMB(st.weightLoaded)}/${formatMB(st.weightTotal)}MB${speedTxt}${remain}）`
+      : `首次部署 ①/③ 正在下载并保存模型到${IS_MOBILE ? '手机' : '本机'}：${pct}%（已下 ${formatMB(st.weightLoaded)}/${formatMB(st.weightTotal)}MB${speedTxt}${remain}）`;
+    status = `首次下载模型 ${pct}%`;
+    hintText = IS_MOBILE
+      ? '正在边下边写入手机本地存储，不占内存；请保持晚风在前台、屏幕常亮，连 WiFi 更稳。'
+      : '正在边下边写入本机存储；完成后以后打开和更新都不用重新下载。';
+  } else if (st.phase === 'prepare') {
+    pct = 78;
+    text = st.fromCache ? '已检测到本机保存的模型，正在准备配置与分词器…' : '首次部署 ②/③ 模型已完整保存到本机，正在准备配置与分词器…';
+    status = '正在准备模型配置…';
+    hintText = '马上进入加载阶段，不需要再重新下载 600MB 模型。';
+  } else if (st.phase === 'read') {
+    const r = Math.max(0, Math.min(1, st.readPct || 0));
+    pct = Math.round((st.fromCache ? 20 : 80) + r * (st.fromCache ? 62 : 12));
+    text = st.fromCache
+      ? `正在读取本机保存的模型（不会重新下载）… ${pct}%（已用时 ${elapsed} 秒）`
+      : `首次部署 ③/③ 正在把模型读入内存（不会重新下载）… ${pct}%（已用时 ${elapsed} 秒）`;
+    status = '正在读取本机模型…';
+    hintText = IS_MOBILE ? '正在从手机存储读入内存，通常需要 10～40 秒，请保持前台。' : '正在从本机存储读入模型，不会重新下载。';
+  } else if (st.phase === 'init') {
+    // 初始化阶段没有字节进度：让进度条缓慢往前爬并显示已用时，避免看起来像“卡死”
+    st.initCreep = Math.min(99, Math.max(st.initCreep, st.fromCache ? 84 : 93) + 0.15);
+    pct = Math.round(Math.min(99, st.initCreep));
+    text = IS_MOBILE
+      ? `首次部署 ③/③ 正在启动本地推理引擎（手机首次最慢，通常 30 秒～2 分钟）… 已用时 ${elapsed} 秒，请保持晚风在前台、屏幕常亮`
+      : `正在启动本地推理引擎（首次需要初始化 ONNX 运行时，约 10～40 秒）… 已用时 ${elapsed} 秒`;
+    status = '正在初始化本地模型…';
+    hintText = '模型已经保存在本机；这一步只是启动推理引擎，完成后以后打开会快很多。';
+  } else {
+    pct = 100;
+    text = '模型已就绪';
+    status = '本地模型已就绪';
+  }
+  if (bar) bar.style.width = `${Math.min(100, Math.max(0, pct))}%`;
+  if (msg) msg.textContent = text;
+  if (hint) hint.textContent = hintText;
+  setStatus(status, '');
+}
+
+function onWeightProgress(loaded, total, meta = {}) {
+  if (!loadProgress) return;
+  total = total || MODEL_WEIGHT_BYTES;
+  loadProgress.weightTotal = total;
+  loadProgress.weightLoaded = Math.min(loaded, total);
+  if (meta.resumeFrom) loadProgress.resumeFrom = meta.resumeFrom;
+  if (meta.fromCache) {
+    loadProgress.phase = 'prepare';
+    loadProgress.weightLoaded = total;
+    loadProgress.resumeFrom = 0;
+    renderLoadProgress();
+    return;
+  }
+  loadProgress.phase = 'download';
+  const now = performance.now();
+  if (loadProgress.lastAt && now > loadProgress.lastAt) {
+    const dt = (now - loadProgress.lastAt) / 1000;
+    const db = (loadProgress.weightLoaded - loadProgress.lastBytes) / 1048576;
+    if (dt > 0.35 && db >= 0) {
+      const inst = db / dt;
+      loadProgress.speed = loadProgress.speed ? loadProgress.speed * 0.7 + inst * 0.3 : inst;
+      loadProgress.lastAt = now;
+      loadProgress.lastBytes = loadProgress.weightLoaded;
+    } else if (db < 0) {
+      loadProgress.lastAt = now;
+      loadProgress.lastBytes = loadProgress.weightLoaded;
+    }
+  } else {
+    loadProgress.lastAt = now;
+    loadProgress.lastBytes = loadProgress.weightLoaded;
+  }
+  if (!loadProgress.lastRenderAt || now - loadProgress.lastRenderAt > 120 || loaded >= total) {
+    loadProgress.lastRenderAt = now;
+    renderLoadProgress();
+  }
+}
+
+// transformers.js 的进度回调：权重命中本机时这里只反映“读入内存”和“初始化”，不会再显示下载
+function setupProgress(fromCache, weightPrecached) {
   return (p) => {
-    if (p.status === 'progress' && p.total) {
-      files.set(p.file, { loaded: p.loaded, total: p.total });
-      let loaded = 0, total = 0;
-      for (const f of files.values()) { loaded += f.loaded; total += f.total; }
-      const pct = total ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
-      const bar = document.getElementById('load-bar');
-      if (bar) bar.style.width = `${pct}%`;
-      const msg = document.getElementById('load-msg');
-      if (msg) {
-        msg.textContent = fromCache
-          ? `正在从本机读取模型… ${pct}%`
-          : `首次部署：正在下载并保存模型到本机… ${pct}%（约 ${(total / 1048576).toFixed(0)}MB，只需一次）`;
+    if (!loadProgress || !p) return;
+    const file = String(p.file || '');
+    const isWeight = file.endsWith('model_quantized.onnx') || file.endsWith(MODEL_WEIGHT_FILE);
+    if (!isWeight) {
+      if (loadProgress.phase === 'download' && p.status === 'progress' && p.total) {
+        // 不该在下载大文件阶段；忽略小文件进度，避免百分比来回跳
       }
-      setStatus(fromCache ? '正在读取本机模型…' : `首次下载模型 ${pct}%`, '');
+      return;
+    }
+    if (p.status === 'progress' && p.total) {
+      if (!weightPrecached && !fromCache) {
+        onWeightProgress(p.loaded, p.total, {});
+      } else {
+        loadProgress.phase = 'read';
+        loadProgress.readPct = Math.min(1, p.loaded / p.total);
+        loadProgress.weightTotal = p.total;
+        loadProgress.weightLoaded = p.loaded;
+        renderLoadProgress();
+      }
+    } else if (p.status === 'done') {
+      loadProgress.phase = 'init';
+      loadProgress.initCreep = 0;
+      renderLoadProgress();
     }
   };
+}
+
+function addLoadEscapeButton(ctrl) {
+  if (document.getElementById('load-escape')) return;
+  const wrap = document.createElement('div');
+  wrap.id = 'load-escape';
+  wrap.className = 'load-escape';
+  const tip = document.createElement('span');
+  tip.textContent = IS_MOBILE ? '觉得太慢？' : '不想等？';
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'mode-btn ghost';
+  btn.textContent = IS_MOBILE ? '先用极速模式（秒回，不下载）' : '☁️ 改用云端 AI';
+  btn.addEventListener('click', () => {
+    try { ctrl.abort(); } catch { /* 忽略 */ }
+    if (IS_MOBILE) {
+      try { localStorage.setItem(MOBILE_MODEL_KEY, 'off'); } catch { /* 忽略 */ }
+      location.reload();
+    } else {
+      openCloudPanel();
+    }
+  });
+  wrap.appendChild(tip);
+  wrap.appendChild(btn);
+  loadingCard.appendChild(wrap);
 }
 
 async function loadModel() {
@@ -1137,40 +1555,77 @@ async function loadModel() {
   const bar = document.getElementById('load-bar');
   const msg = document.getElementById('load-msg');
   const tried = [];
+  const loadAbort = new AbortController();
+  let wakeLock = null;
+  const releaseWake = () => { try { wakeLock?.release?.(); } catch { /* 忽略 */ } wakeLock = null; };
+  const onVisibility = () => {
+    if (IS_MOBILE && document.visibilityState === 'visible' && !wakeLock && loadProgress) {
+      try { navigator.wakeLock && navigator.wakeLock.request('screen').then((w) => { wakeLock = w; }).catch(() => {}); } catch { /* 忽略 */ }
+    }
+  };
+  if (IS_MOBILE) {
+    // 让手机在部署期间尽量不休眠/不把页面切后台，否则下载和初始化都会被系统卡住
+    try { if (navigator.wakeLock) navigator.wakeLock.request('screen').then((w) => { wakeLock = w; }).catch(() => {}); } catch { /* 忽略 */ }
+    document.addEventListener('visibilitychange', onVisibility);
+  }
+  addLoadEscapeButton(loadAbort);
   try {
-    // 请浏览器把模型缓存标记为“持久保存”，避免这 600MB 被系统当成临时文件清掉
+    // 请浏览器把模型标记为“持久保存”，避免被系统当临时文件清掉；加超时，防止个别手机浏览器在这里卡住
     if (navigator.storage && navigator.storage.persist) {
-      try { await navigator.storage.persist(); } catch { /* 忽略 */ }
+      try { await Promise.race([navigator.storage.persist(), sleep(1500)]); } catch { /* 忽略 */ }
     }
-    const info = await detectCachedModel();
+    let info = await detectCachedModel();
     const fromCache = info.complete;
-    if (msg) {
-      if (fromCache) {
-        msg.textContent = '已检测到本机保存的完整模型，正在直接加载（不会重新下载）…';
-      } else if (info.hasAny) {
-        msg.textContent = '检测到上次模型只下载了一部分，正在接着把剩下的补完（已下好的不会重下）…';
-      } else {
-        msg.textContent = '首次部署：正在把约 600MB 的模型下载并保存到你本机，只需这一次；以后打开、更新都不用重新下载。';
-      }
+    // 真正需要下载前先看一眼剩余空间，别等下了几百 MB 才失败
+    if (!fromCache) {
+      const roomErr = await checkStorageRoom();
+      if (roomErr) throw new Error(roomErr);
     }
-    // 自动挑线路：本机已有完整模型就沿原来源（直接读缓存）；
-    // 否则把所有线路都探一遍，哪条能连上、哪条快就用哪条，失败自动换下一条
+    startLoadProgress(fromCache);
+    startLoadTicker();
+    if (info.hasAny && !fromCache && info.weightBytes > 0) {
+      const mb = formatMB(Math.min(info.weightBytes, MODEL_WEIGHT_BYTES));
+      if (msg) msg.textContent = `检测到上次已经下载了 ${mb}MB，正在从断点继续（已下好的不会重下）…`;
+    }
+    // 自动挑线路：本机已有完整模型就直接读本机（不探测网络，离线也能开）；
+    // 否则把所有线路探一遍，哪条能连上、哪条快就用哪条，失败自动换下一条
     const { order: hosts, reachable } = await pickRemoteHosts(info);
     let lastErr = null;
     let loadedHost = '';
     for (const host of hosts) {
       env.remoteHost = host;
       const useCache = fromCache && host === info.host;
-      if (msg) {
-        msg.textContent = useCache
-          ? `正在从本机缓存加载模型（${hostLabel(host)}）…`
-          : `正在${info.hasAny ? '继续' : ''}下载模型：${hostLabel(host)}${reachable.includes(host) ? '' : '（线路探测未通过，仍尝试一次）'}…`;
+      if (useCache) {
+        if (msg) msg.textContent = `正在从本机读取模型（无需重新下载）…`;
+      } else {
+        if (msg) msg.textContent = `正在${info.weightBytes > 0 ? '继续' : ''}下载模型：${hostLabel(host)}${reachable.includes(host) || reachable.length === 0 ? '' : '（线路探测未通过，仍尝试一次）'}…`;
       }
       try {
+        // ① 600MB 权重：自己边下边写（OPFS / Cache Storage），不经过 transformers.js 的内存双拷贝
+        let weightPrecached = fromCache;
+        if (!fromCache) {
+          if (loadProgress) {
+            loadProgress.phase = 'download';
+            loadProgress.resumeFrom = info.weightBytes > 0 ? info.weightBytes : 0;
+            loadProgress.weightLoaded = info.weightBytes > 0 ? info.weightBytes : 0;
+            loadProgress.readPct = 0;
+          }
+          renderLoadProgress();
+          if (hasOPFS) {
+            await downloadWeightToOPFS(host, onWeightProgress, loadAbort.signal);
+          } else {
+            const okCache = await precacheWeightToCache(host, onWeightProgress, loadAbort.signal);
+            if (!okCache) throw new Error('浏览器不支持保存本地模型');
+            onWeightProgress(MODEL_WEIGHT_BYTES, MODEL_WEIGHT_BYTES, { fromCache: true });
+          }
+          weightPrecached = true;
+        }
+        // ② 分词器/配置等小文件 + 初始化交给 transformers.js；大权重直接命中本机，不再下载也不再拷贝缓存
+        setProgressPhase('read');
         generator = await pipeline('text-generation', MODEL_ID, {
           dtype: 'q8',
           device: 'wasm',
-          progress_callback: setupProgress(useCache),
+          progress_callback: setupProgress(useCache, weightPrecached),
         });
         loadedHost = host;
         break;
@@ -1178,10 +1633,15 @@ async function loadModel() {
         lastErr = e;
         tried.push(host);
         console.warn('load attempt failed on', host, e);
+        if (loadAbort.signal.aborted) break;
       }
     }
     if (!generator) throw lastErr || new Error('模型加载失败');
     try { localStorage.setItem(MODEL_HOST_KEY, loadedHost); } catch { /* 忽略 */ }
+    setProgressPhase('done');
+    stopLoadTicker();
+    releaseWake();
+    document.removeEventListener('visibilitychange', onVisibility);
     loadingCard.remove();
     addGreeting();
     appendModeCard();
@@ -1192,13 +1652,16 @@ async function loadModel() {
     setStatus(cachedNow ? '本地模型已就绪 · 已保存在本机（无需重新下载）' : '本地模型已就绪 · 已保存到本机', 'ready');
   } catch (e) {
     console.error(e);
+    stopLoadTicker();
+    releaseWake();
+    document.removeEventListener('visibilitychange', onVisibility);
     setStatus('模型加载失败', 'error');
     if (bar) bar.parentElement.style.display = 'none';
     const triedText = tried.length ? `已尝试线路：${[...new Set(tried)].map(hostLabel).join('、')}。` : '';
     if (msg) {
       msg.innerHTML = `没能把模型加载下来：${String(e && e.message ? e.message : e).replace(/</g, '&lt;')}<br>` +
-        `${triedText}常见原因：网络暂时断开，或手机剩余存储空间不足（模型需要约 700MB）。已下载的部分会保留，点下面「重新加载」会从断点接着下。<br>` +
-        `如果一直失败，可以换 Chrome / Edge 浏览器，或连 WiFi 后再点重新加载。`;
+        `${triedText}常见原因：网络暂时断开，或手机剩余存储空间不足（模型至少需要约 1GB 可用空间）。已下载的部分会保存在本机，点下面「重新加载」会从断点接着下。<br>` +
+        `如果一直失败，可以换 Chrome / Edge 浏览器，或连 WiFi 后再点重新加载；也可以直接用极速模式或云端 AI。`;
     }
     if (!document.getElementById('retry-btn')) {
       const btn = document.createElement('button');
