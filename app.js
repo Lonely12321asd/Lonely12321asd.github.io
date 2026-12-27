@@ -682,7 +682,7 @@ function cloudConfig() {
     return c;
   } catch { return null; }
 }
-function cloudEnabled() { return IS_MOBILE && !!cloudConfig(); }
+function cloudEnabled() { return !!cloudConfig(); }
 
 function buildCloudMessages(history, userText) {
   const system = SYSTEM_PROMPT + `\n\n现在是${nowText()}。对方问你今天星期几、几号、现在几点时，直接按这个时间如实回答。` +
@@ -836,9 +836,8 @@ const addGreeting = () => {
   appendMessage('bot', '嗨，我是晚风。\n不管今天发生了什么，这里都可以慢慢说，我在听。');
 };
 
-// 手机端模式提示卡：显示当前是极速 / 云端 / 本地模型，可一键切换（选择会记住）
+// 模式提示卡（手机端：极速 / 云端 / 本地模型切换；电脑端：本地模型 / 云端 AI 切换）
 function appendModeCard() {
-  if (!IS_MOBILE) return;
   const cloud = cloudEnabled();
   const localOn = mobileModelEnabled();
   const row = document.createElement('div');
@@ -848,7 +847,9 @@ function appendModeCard() {
   if (cloud) {
     txt.textContent = '☁️ 云端 AI 已开启：任何问题都能回答，通常 1～2 秒开始出字；没网或超时会自动用内置话术秒回。对话会发送给你选择的 AI 服务商。';
   } else if (localOn) {
-    txt.textContent = '🧠 本地 AI 模型已开启：回答更灵活，但首次要下载约 600MB，手机算力有限时会慢一些。';
+    txt.textContent = IS_MOBILE
+      ? '🧠 本地 AI 模型已开启：回答更灵活，但首次要下载约 600MB，手机算力有限时会慢一些。'
+      : '💻 本地 AI 模型已开启：回答完全在本机运行、不上传对话；想“什么问题都能答、秒回”，也可以接入云端 AI。';
   } else {
     txt.textContent = '⚡ 极速模式：内置安慰话术 + 字典词库，秒回不卡；想“什么问题都能答”，推荐接入云端 AI。';
   }
@@ -864,22 +865,25 @@ function appendModeCard() {
   };
   if (cloud) {
     btns.appendChild(mk('修改云端设置', '', openCloudPanel));
-    btns.appendChild(mk('切回极速模式', 'ghost', () => {
+    btns.appendChild(mk(IS_MOBILE ? '切回极速模式' : '切回本地模型', 'ghost', () => {
       try { localStorage.removeItem(CLOUD_CFG_KEY); } catch { /* 忽略 */ }
       location.reload();
     }));
-  } else if (localOn) {
+  } else if (IS_MOBILE && localOn) {
     btns.appendChild(mk('☁️ 接入云端 AI（更推荐）', '', openCloudPanel));
     btns.appendChild(mk('切回极速模式', 'ghost', () => {
       try { localStorage.setItem(MOBILE_MODEL_KEY, 'off'); } catch { /* 忽略 */ }
       location.reload();
     }));
-  } else {
+  } else if (IS_MOBILE) {
     btns.appendChild(mk('☁️ 接入云端 AI（推荐）', '', openCloudPanel));
     btns.appendChild(mk('开启本地模型（较慢）', 'ghost', () => {
       try { localStorage.setItem(MOBILE_MODEL_KEY, 'on'); } catch { /* 忽略 */ }
       location.reload();
     }));
+  } else {
+    // 电脑网页版默认本地模型，额外提供云端 AI 入口
+    btns.appendChild(mk('☁️ 接入云端 AI（更推荐）', '', openCloudPanel));
   }
   row.appendChild(txt);
   row.appendChild(btns);
@@ -898,7 +902,7 @@ function openCloudPanel() {
   panel.className = 'cloud-panel';
   panel.innerHTML = `
     <h3>☁️ 接入云端 AI</h3>
-    <p class="cloud-desc">接上后手机不用算，任何问题都由云端大模型回答，通常 1～2 秒开始出字、不再卡顿；没网或超时会自动用内置话术秒回。<br>API Key 只保存在这台设备的浏览器里，不会写进网页代码，也不会出现在 GitHub 上。</p>
+    <p class="cloud-desc">接上后不用本机算力，任何问题都由云端大模型回答，通常 1～2 秒开始出字、不再卡顿；没网或超时会自动用内置话术秒回。<br>API Key 只保存在这台设备的浏览器里，不会写进网页代码，也不会出现在 GitHub 上。</p>
     <div class="cloud-row">
       <label for="cloud-provider">服务商</label>
       <select id="cloud-provider"></select>
@@ -920,7 +924,7 @@ function openCloudPanel() {
     <div class="cloud-actions">
       <button type="button" class="mode-btn" id="cloud-save">保存并启用</button>
       <button type="button" class="mode-btn ghost" id="cloud-cancel">取消</button>
-      ${cur ? '<button type="button" class="mode-btn ghost" id="cloud-off">关闭云端（用极速模式）</button>' : ''}
+      ${cur ? `<button type="button" class="mode-btn ghost" id="cloud-off">关闭云端（${IS_MOBILE ? '用极速模式' : '切回本地模型'}）</button>` : ''}
     </div>
   `;
   mask.appendChild(panel);
@@ -1105,8 +1109,9 @@ function setupProgress(fromCache) {
 
 async function loadModel() {
   setStatus('正在准备…', '');
-  // 手机端默认极速模式：直接跳过 600MB 模型的下载和加载，打开就能聊
-  if (IS_MOBILE && !mobileModelEnabled()) {
+  // 云端 AI 已开启（手机/电脑都适用）：直接跳过 600MB 模型的下载和加载，打开就能聊
+  // 手机端默认极速模式：同样跳过模型下载和加载
+  if (cloudEnabled() || (IS_MOBILE && !mobileModelEnabled())) {
     generator = null;
     loadingCard.remove();
     addGreeting();
@@ -1199,6 +1204,8 @@ async function loadModel() {
       btn.onclick = () => location.reload();
       loadingCard.appendChild(btn);
     }
+    // 本地模型加载失败时也给出模式卡，方便直接切换到云端 AI
+    appendModeCard();
   }
 }
 
@@ -1357,8 +1364,8 @@ async function handleSend() {
       await speak(follow);
     } else if (ruleHit) {
       await speak(ruleHit);
-    } else if (IS_MOBILE && cloudEnabled()) {
-      // 云端 AI 模式：流式秒回，任何问题都能答；超时/失败立刻用内置话术兜底
+    } else if (cloudEnabled()) {
+      // 云端 AI 模式（手机 / 电脑均可）：流式秒回，任何问题都能答；超时/失败立刻用内置话术兜底
       out = await cloudSpeakReply(text, bubble, speak);
     } else if (IS_MOBILE && !generator) {
       // 手机极速模式：不经过大模型，用内置接话直接秒回
