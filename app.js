@@ -314,6 +314,20 @@ async function downloadWeightToOPFS(host, onProgress, signal) {
         const res = await fetchModelWithResume(url, { signal }, received);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         if (!res.body) throw new Error('模型响应为空');
+        // 如果服务器忽略了 Range、返回了整份文件（从 0 开始），本地文件也要清零重写，避免拼坏
+        if (received > 0) {
+          const cr = res.headers.get('Content-Range') || '';
+          const m = cr.match(/bytes\s+(\d+)-/);
+          if (!m || Number(m[1]) !== received) {
+            const w = await handle.createWritable();
+            try { await w.truncate(0); } finally { try { await w.close(); } catch { /* 忽略 */ } }
+            received = 0;
+            sinceFlush = 0;
+            writable = await handle.createWritable({ keepExistingData: true });
+            await writable.seek(0);
+            onProgress?.(0, MODEL_WEIGHT_BYTES, { resumeFrom: 0 });
+          }
+        }
         const reader = res.body.getReader();
         while (true) {
           if (signal && signal.aborted) throw new DOMException('Aborted', 'AbortError');
