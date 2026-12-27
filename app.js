@@ -262,7 +262,13 @@ async function opfsWeightResponse() {
 const customModelCache = {
   async match(req) {
     const url = typeof req === 'string' ? req : (req && req.url) || '';
-    if (isWeightUrl(url)) return await opfsWeightResponse();
+    if (isWeightUrl(url)) {
+      // 优先用新版的 OPFS 权重；老用户之前存在 Cache Storage 里的 600MB 缓存也继续命中，不用重下
+      const hitOpfs = await opfsWeightResponse();
+      if (hitOpfs) return hitOpfs;
+      const oldCache = await openModelCache();
+      return oldCache ? await oldCache.match(req) : undefined;
+    }
     const c = await openModelCache();
     return c ? await c.match(req) : undefined;
   },
