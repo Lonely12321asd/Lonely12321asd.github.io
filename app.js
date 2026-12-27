@@ -865,7 +865,7 @@ function appendModeCard() {
   };
   if (cloud) {
     btns.appendChild(mk('修改云端设置', '', openCloudPanel));
-    btns.appendChild(mk(IS_MOBILE ? '切回极速模式' : '切回本地模型', 'ghost', () => {
+    btns.appendChild(mk(IS_MOBILE ? '切回极速模式' : '🧠 本地模型', 'ghost', () => {
       try { localStorage.removeItem(CLOUD_CFG_KEY); } catch { /* 忽略 */ }
       location.reload();
     }));
@@ -882,8 +882,12 @@ function appendModeCard() {
       location.reload();
     }));
   } else {
-    // 电脑网页版默认本地模型，额外提供云端 AI 入口
+    // 电脑网页版默认本地模型，额外提供云端 AI 入口和「本地模型」按钮
     btns.appendChild(mk('☁️ 接入云端 AI（更推荐）', '', openCloudPanel));
+    btns.appendChild(mk('🧠 本地模型（当前）', 'ghost', () => {
+      try { localStorage.removeItem(CLOUD_CFG_KEY); } catch { /* 忽略 */ }
+      location.reload();
+    }));
   }
   row.appendChild(txt);
   row.appendChild(btns);
