@@ -594,7 +594,6 @@ function smallTalkReply(text) {
 const FOLLOW_AFFIRM_RE = /^(想|想啊|想听|想的|要|要啊|要听|好啊|好呀|好|好的|好哒|行|行啊|可以|可以啊|嗯|嗯嗯|嗯呢|嗯呐|当然|当然想|当然要|愿意|愿意啊|说说|讲讲|讲吧|你说|你讲|听|听听|想了解|想了解下|来吧|那当然)[呀啊哦啦吧呢嘛哈～~！!。.，,？?\s]*$/;
 const FOLLOW_REFUSE_RE = /^(不想|不想说|不想讲|不想聊|不想听|不要|不用|不用了|算了|不了|先不|先不说|懒得说|不想提)[呀啊哦啦吧呢嘛哈～~！!。.，,？?\s]*$/;
 const FOLLOW_VAGUE_RE = /^(没什么|没啥|不知道|没|没有)[呀啊哦啦吧呢嘛哈～~！!。.，,？?\s]*$/;
-const FOLLOW_CONTINUE_RE = /^(然后呢|后来呢|接着呢|接着说|继续|真的吗|是吗|真的)[呀啊哦啦吧呢嘛哈～~！!。.，,？?\s]*$/;
 const FOLLOW_ADVICE_WORDS = ['好不好', '行不行', '去休息', '早点睡', '早点休息', '喝点水', '歇一会儿', '歇一歇', '深呼吸', '睡一觉'];
 function pickOne(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
 
@@ -607,34 +606,32 @@ function followupReply(text, hist) {
   }
   if (!lastBot) return null;
   const tail = lastBot.slice(-100);
-  const asked = lastBot.includes('？') || lastBot.includes('?') || ['想不想', '要不要', '愿不愿意', '好不好', '行不行', '可以吗', '想听'].some((k) => lastBot.includes(k));
+  const asked = /[？?]/.test(lastBot) || ['想不想', '要不要', '愿不愿意', '好不好', '行不行', '可以吗', '想听', '多说一点', '讲一讲', '说说看'].some((k) => lastBot.includes(k));
   if (FOLLOW_AFFIRM_RE.test(t)) {
     if (!asked) return null;
     if (FOLLOW_ADVICE_WORDS.some((k) => tail.includes(k)) && !['讲讲', '说说', '聊聊', '故事'].some((k) => tail.includes(k))) {
-      return pickOne(['好，听你的，慢慢来。我就在这儿陪着你。', '嗯，那就先这样。你照顾好自己，我一直在。']);
+      return pickFreshTalk('follow_advice', ['好，听你的，慢慢来。我就在这儿陪着你。', '嗯，那就先这样。你照顾好自己，我一直在。']);
     }
     if (tail.includes('名字') && ['故事', '讲讲', '说说', '聊聊', '来历', '由来'].some((k) => tail.includes(k))) {
-      return pickOne(['好呀，我听着呢。这个名字背后有什么故事，你慢慢讲，想到哪说到哪就行。', '嗯，你说，我认真听。这个名字是怎么来的？']);
+      return pickFreshTalk('follow_name', ['好呀，我听着呢。这个名字背后有什么故事，你慢慢讲，想到哪说到哪就行。', '嗯，你说，我认真听。这个名字是怎么来的？']);
     }
     if (tail.includes('故事') || ['讲讲', '说说', '聊聊', '告诉我', '分享'].some((k) => tail.includes(k))) {
-      return pickOne(['好呀，我认真听着呢，你慢慢讲，想到哪说到哪就行。', '嗯，你说，我这儿听着呢，不着急。']);
+      return pickFreshTalk('follow_story', ['好呀，我认真听着呢，你慢慢讲，想到哪说到哪就行。', '嗯，你说，我这儿听着呢，不着急。']);
     }
     if (['今天过得', '最近怎么样', '过得怎么样', '还好吗', '开心吗'].some((k) => tail.includes(k))) {
-      return pickOne(['嗯，我在听呢。你慢慢说，今天都发生了什么？', '好呀，我陪着你，你想到什么就说什么。']);
+      return pickFreshTalk('follow_day', ['嗯，我在听呢。你慢慢说，今天都发生了什么？', '好呀，我陪着你，你想到什么就说什么。']);
     }
-    return pickOne(['好呀，我在听，你慢慢说。', '嗯，你说，我认真听着呢。', '好，那我陪着你，你想到哪说到哪就好。']);
+    return pickFreshTalk('follow_general', ['好呀，我在听，你慢慢说。', '嗯，你说，我认真听着呢。', '好，那我陪着你，你想到哪说到哪就好。']);
   }
   if (FOLLOW_REFUSE_RE.test(t)) {
     if (!asked) return null;
-    return pickOne(['没关系，不想说就不说，不用勉强自己。我就在这儿陪你待一会儿。', '好，不勉强你。那我们先不说这个，你想安静待一会儿，还是随便聊点轻松的？', '没事，不想讲也没关系。你想说话的时候再开口，我一直在。']);
+    return pickFreshTalk('follow_refuse', ['没关系，不想说就不说，不用勉强自己。我就在这儿陪你待一会儿。', '好，不勉强你。那我们先不说这个，你想安静待一会儿，还是随便聊点轻松的？', '没事，不想讲也没关系。你想说话的时候再开口，我一直在。']);
   }
   if (FOLLOW_VAGUE_RE.test(t)) {
     if (!asked) return null;
-    return pickOne(['没关系，想不到说什么也没事。想到什么再告诉我就好，我陪着你。', '嗯，不知道也没关系。那我们就随便聊聊，你最近还好吗？']);
+    return pickFreshTalk('follow_vague', ['没关系，想不到说什么也没事。想到什么再告诉我就好，我陪着你。', '嗯，不知道也没关系。那我们就随便聊聊，你最近还好吗？']);
   }
-  if (FOLLOW_CONTINUE_RE.test(t) && lastBot.length >= 6) {
-    return pickOne(['嗯，你接着说，我听着呢。', '我在这儿呢，你慢慢讲下去就好。']);
-  }
+  // “真的吗 / 是吗 / 然后呢”不再在这里硬接“你接着说”，交给 contextReply 按上一句语境回答
   return null;
 }
 
@@ -915,6 +912,187 @@ function calcSimpleMath(text) {
   } catch { return null; }
 }
 
+function lastAssistantText(hist) {
+  const arr = Array.isArray(hist) ? hist : [];
+  for (let i = arr.length - 1; i >= 0 && i >= arr.length - 10; i--) {
+    if (arr[i] && arr[i].role === 'assistant' && String(arr[i].content || '').trim()) return String(arr[i].content).trim();
+  }
+  return '';
+}
+
+// 承接上一句语境的短回复：真的吗 / 你看看 / 可以的 / 然后呢 / 为什么…
+// 极速模式最容易被吐槽“已读乱回”的就是这类短句，必须结合上一句回答，而不是一律“你接着说”
+function contextReply(text, hist) {
+  const raw = String(text || '').trim();
+  if (!raw) return null;
+  const core = raw.replace(/[\s，。！？,.!?~…、；;：:"'「」“”()（）【】\[\]]/g, '');
+  if (!core) return null;
+  // “你看看 / 帮我看看…”：先于长度限制处理，坦白看不到画面并请对方描述
+  const lookExact = /^(你看|你看下|你看一下|你看看|你瞧瞧|你瞅瞅|你看看这个|你看看嘛|帮我看看|帮我看看这个|你帮我看看)$/.test(core);
+  const lookPrefix = /^(你看看|你瞧瞧|你瞅瞅|你帮我看看|帮我看看|帮我瞅瞅|帮我瞧瞧)/.test(core);
+  if (lookExact || (lookPrefix && core.length <= 12)) {
+    return pickFreshTalk('ctx_look', [
+      '你想让我看什么呀？我这边看不到你的屏幕或照片；把文字或代码直接贴在聊天里，我帮你一起看。',
+      '我在呢，不过我只能听到你打字，看不到画面。你指的是哪句话或哪件事？说给我听听。',
+      '好，不过我看不到你的画面，只能听你描述。你把最想让我注意的那一点用文字告诉我，我帮你一起分析。',
+    ]);
+  }
+  if (core.length > 14) return null;
+  const lastBot = lastAssistantText(hist);
+  const wantsTalk = /(想听|多说一点|讲讲|说说|聊聊|愿意|告诉我|分享|说给我听听|讲给我听)/.test(lastBot);
+  const advice = /(休息|早睡|早点睡|喝点水|吃饭|别硬撑|照顾好自己|歇一会儿|歇一歇|深呼吸|睡一觉)/.test(lastBot);
+  const asked = /[？?]/.test(lastBot) || wantsTalk || /(想不想|要不要|愿不愿意|好不好|行不行|可以吗)/.test(lastBot);
+  const ask = (key, arr) => pickFreshTalk(key, arr);
+
+  // 1) “真的吗 / 是吗 / 不会吧” → 正面回应用户的追问，连续问也会换说法
+  if (/^(真的吗|真的假的|真的假的啊|真的|是吗|是嘛|当真吗|确实吗)$/.test(core)) {
+    if (wantsTalk) {
+      return ask('ctx_really_listen', [
+        '真的呀，我真的很想听你多说一点，不会敷衍你。你愿意讲多少都行。',
+        '真的，我不是随口问问。你愿意说，我就认真听。',
+        '当然是真的。你慢慢讲，哪怕只讲一点点也可以。',
+      ]);
+    }
+    if (advice) {
+      return ask('ctx_really_care', [
+        '真的，我是认真这么想的，不是随口哄你。你先照顾好自己，我在这儿。',
+        '当然是真的。你舒服一点比什么都重要，别硬撑。',
+      ]);
+    }
+    return ask('ctx_really', [
+      '真的呀，我没必要拿这个哄你。你突然这么问，是觉得有点意外，还是不太敢相信？',
+      '真的。可能听起来有点意外，但我说的都是真心的。你为什么会这么问？',
+      '骗你干嘛。你要是不信，可以多问我几句，我慢慢跟你说。',
+    ]);
+  }
+  if (/^(不会吧|不可能|不可能吧|骗人|你骗我|我不信|不信)$/.test(core)) {
+    if (wantsTalk) {
+      return ask('ctx_doubt_listen', [
+        '我没骗你呀，我是真的愿意听你说，不会嫌你烦。你想从哪儿说起都行。',
+        '不信我吗？那你随便说一件小事试试，我保证认真接住。',
+      ]);
+    }
+    return ask('ctx_doubt', [
+      '我没骗你呀，这种事没必要编来哄你。你要还是不信，可以多问我几句，我慢慢跟你说。',
+      '听起来你不太敢信。没关系，不用急着信我，我们先慢慢聊。',
+      '我要是敷衍你，就不会问你了。是真的。',
+    ]);
+  }
+
+  // 2) “好吧 / 行吧” → 听出一点勉强，不硬推
+  if (/^(好吧|行吧|那好吧|那行吧)$/.test(core)) {
+    return ask('ctx_reluctant', [
+      '听起来有点勉强呀。要是不太想也没关系，你可以直接告诉我。',
+      '好，那我们先这样，不勉强你。你想继续聊就聊，想停一会儿也行。',
+    ]);
+  }
+
+  // 4) “可以的 / 可以 / 好的 / 嗯” → 结合上一句是邀请、建议还是普通陈述来接
+  const strongAgree = /^(可以的|可以|可以呀|可以啊|可以滴|行|行呀|行啊|没问题|好呀|好啊|好嘞|好哒|OK|ok|Ok)$/.test(core);
+  const softAck = /^(好|好的|嗯|嗯嗯|恩|哦|哦哦|成|中)$/.test(core);
+  if (strongAgree || softAck) {
+    if (wantsTalk) {
+      return ask('ctx_agree_talk', [
+        '好，那我认真听。你从最想说的那件事开始就行，不用组织语言。',
+        '好呀，你说，我听着呢。想到哪说到哪，不用怕说不清楚。',
+        '嗯，我准备好了。你慢慢讲，我不打断你。',
+      ]);
+    }
+    if (advice) {
+      return ask('ctx_agree_advice', [
+        '好，听你的，先把自己照顾好。忙完回来跟我说一声，我等你。',
+        '嗯，那就先这样。你照顾好自己，我一直在。',
+      ]);
+    }
+    if (asked && strongAgree) {
+      return ask('ctx_agree_offer', [
+        '好呀，那就听你的。你准备好了就开始，我陪着你。',
+        '可以，那就这么办。有我在呢，不用着急。',
+      ]);
+    }
+    if (asked && softAck) {
+      return ask('ctx_ack_asked', [
+        '好，那我等你。你想到什么就说什么，不着急。',
+        '嗯，我在听呢。你慢慢来。',
+      ]);
+    }
+    if (strongAgree) {
+      return ask('ctx_agree_general', [
+        '好呀，那就这么说定了。接下来你想从哪儿开始？',
+        '可以，我记住了。有需要就叫我，我一直在。',
+      ]);
+    }
+    return ask('ctx_ack', [
+      '嗯，我在呢。你想继续聊，还是先歇一会儿？',
+      '好，我知道了。想接着说就接着说，我听着呢。',
+      '嗯嗯。你有什么想补充的，或者想让我陪你做点什么？',
+    ]);
+  }
+
+  // 5) “对的 / 是的 / 确实” → 顺着认同再往前推一步
+  if (/^(对|对的|是|是的|确实|确实如此|没错|对呀|对啊)$/.test(core)) {
+    return ask('ctx_confirm', [
+      '嗯，我也这么觉得。你愿意再多说说你的看法吗？',
+      '那我们想到一块去了。你接下来打算怎么做？',
+      '对呀，我也是这么想的。你还想补充点什么吗？',
+    ]);
+  }
+
+  // 6) “然后呢 / 后来呢” → 不把话头硬塞回给用户
+  if (/^(然后呢|后来呢|接着呢|接着说|继续说|继续)$/.test(core)) {
+    if (/[？?]$/.test(lastBot)) {
+      return ask('ctx_continue_asked', [
+        '我刚刚是在等你回答呢。不过你想先跳过也没关系，你想让我先说哪部分？',
+        '我还在等你接话呢。你想让我接着说也行，给我一点提示：刚才说到哪儿了？',
+      ]);
+    }
+    return ask('ctx_continue', [
+      '我也想知道后面怎么了。你愿意讲下去吗？我听着。',
+      '我这边知道的不多，怕编偏了；后来发生了什么，你愿意告诉我吗？',
+      '接着往下，就得听你的版本了。后来呢？',
+    ]);
+  }
+
+  // 7) “为什么 / 什么意思” → 给出解释，不装傻
+  if (/^(为什么|为啥|为什么呀|为啥呀|怎么说|什么意思|啥意思|没听懂|不懂)$/.test(core)) {
+    if (wantsTalk) {
+      return ask('ctx_why_listen', [
+        '因为我想多了解你一点，也想让你知道我在认真听。不是随口问问的。',
+        '因为我不想敷衍你呀。你愿意说，我就愿意听，就这么简单。',
+      ]);
+    }
+    if (/^(怎么说|什么意思|啥意思|没听懂|不懂)$/.test(core)) {
+      return ask('ctx_meaning', [
+        '我的意思是，你在我这儿不用一个人扛着，我会认真听你说完。这样讲会不会清楚一点？',
+        '我是说真的在意你的感受，不是走个过场。哪里没说明白，你可以再问我。',
+      ]);
+    }
+    return ask('ctx_why', [
+      '因为我是认真这么想的呀，不是随口应付你。你突然这么问，是觉得哪里不太对？',
+      '我也说不太清，就是觉得你值得被好好听一听。这样回答会不会太虚？',
+      '因为我在乎你怎么想。你问这个，是心里不太相信吗？',
+    ]);
+  }
+
+  // 8) “你觉得呢 / 你说呢” → 先表态再问回去
+  if (/^(你觉得呢|你说呢|你怎么看|你咋看|你呢|你感觉呢)$/.test(core)) {
+    return ask('ctx_opinion', [
+      '我想先听听你的想法——不过我先表个态：不管你选哪边，我都陪你一起想。你心里更偏向哪一种？',
+      '要我说的话，我觉得先别急着逼自己马上有答案，把最在意的那一点理清更重要。你怎么看？',
+    ]);
+  }
+
+  // 9) 单字疑问 / 没听清
+  if (/^(？|啊|啊？|嗯？|啥|什么|咋了|怎么了)$/.test(core)) {
+    return ask('ctx_pardon', [
+      '嗯？怎么啦，你想问什么？我在听。',
+      '我没太听明白，你再说一遍好不好？不着急。',
+      '怎么啦？是发生什么事了吗？慢慢说。',
+    ]);
+  }
+  return null;
+}
+
 // 只处理“明确的日常聊天/提问”，不做情绪判断；情绪关键词仍优先交给 FALLBACK_RULES
 function casualReply(text) {
   const raw = String(text || '').trim();
@@ -1083,26 +1261,31 @@ function casualReply(text) {
   return null;
 }
 
-// 手机极速模式 / 云端失败时的统一兜底：先判断是不是明确提问或闲聊，再用轻量接话
-function smartFallbackReply(text) {
-  const casual = casualReply(text);
-  if (casual) return casual;
-  return lightReply(text);
+// 极速模式下能直接接住的短回复/闲聊；没命中就返回 null，让本地模型分支继续生成
+function quickReply(text, hist) {
+  return contextReply(text, hist) || casualReply(text);
+}
+
+// 手机极速模式 / 云端失败时的统一兜底：先按上一句语境接，再判断明确闲聊，最后才用轻量接话
+function smartFallbackReply(text, hist) {
+  const q = quickReply(text, hist);
+  if (q) return q;
+  return lightReply(text, hist);
 }
 
 // 手机极速模式下的即时接话：笑声、附和、提问、普通陈述分别用更自然的话接住，不依赖大模型
-function lightReply(text) {
+function lightReply(text, hist) {
   const t = (text || '').trim();
-  if (!t) return pickOne(DEFAULT_RULES);
+  if (!t) return pickFreshTalk('light_empty', DEFAULT_RULES);
   if (/^(哈{2,}|嘿{2,}|呵{2,}|嘻{2,}|笑死|哈哈哈|233+)/.test(t)) {
-    return pickOne([
+    return pickFreshTalk('light_laugh', [
       '看你笑得这么开心，我也跟着高兴起来了。是遇到什么好玩的事了吗？',
       '哈哈哈，被你的好心情感染到了。什么好事，也讲给我听听呀。',
       '能笑出来真好。愿意的话，把好玩的事也说给我听听。',
     ]);
   }
-  if (/^(有意思|有趣|好玩|不错|挺好|真好|可以啊|好呀|行|嗯嗯|好的|哦+|原来如此|懂了|确实|真的吗|是吗|对呀|对啊|是)/.test(t)) {
-    return pickOne([
+  if (/^(有意思|有趣|好玩|不错|挺好|真好|原来如此|懂了|确实|对呀|对啊)/.test(t)) {
+    return pickFreshTalk('light_ack', [
       '嗯，我也觉得挺有意思的。你还想到了什么？',
       '你这么说我挺开心的。愿意再多聊一点吗？',
       '嗯嗯，我在听呢。然后呢？',
@@ -1110,13 +1293,22 @@ function lightReply(text) {
     ]);
   }
   if (/[？?]$/.test(t) || /(为什么|怎么办|是什么|能不能|可不可以|怎么才能|怎么回事|多少|哪里|哪儿|什么时候)/.test(t)) {
-    return pickOne([
+    return pickFreshTalk('light_question', [
       '这个问题我想认真回答，不想随便糊弄你。极速模式下知识类问题答不深，' + cloudEntryPoint() + ' 会靠谱很多；不过我也想先听听——你为什么会问这个？',
       '我现在是极速模式，这类问题直接答容易答偏，所以老实告诉你：接上云端 AI 会答得更准。但你要愿意，也可以先说说你的想法，我们一起聊。',
       '这个问题值得好好答，我不想用一句套话敷衍你。' + cloudEntryPoint() + '；要是想先聊聊，你问这个是因为最近遇到什么事了吗？',
     ]);
   }
-  return pickOne(DEFAULT_RULES);
+  // 普通陈述：用对方刚说的话来接，避免“我听到了”这种万能空话
+  const plain = t.replace(/[\s，。！？,.!?~…]+/g, ' ').trim();
+  const say = plain.length > 20 ? plain.slice(0, 20) + '…' : plain;
+  return pickFreshTalk('light_echo', [
+    `你说的“${say}”，我听着呢。然后呢？`,
+    `嗯，${say}。愿意再多说一点吗？`,
+    `我在听。“${say}”之后呢？`,
+    `原来是这样。关于“${say}”，你最想聊的是哪一部分？`,
+    `好，我记下了。你说“${say}”的时候，心里是什么感觉？`,
+  ]);
 }
 
 // ------------------------------ 云端 AI（手机端“什么都能答且秒回”的方案） ------------------------------
@@ -1541,7 +1733,7 @@ function showCloudWarn(bubble, msg) {
 }
 async function cloudSpeakReply(text, bubble, speakFn) {
   if (cloudAuthFailed) {
-    const fb = smartFallbackReply(text);
+    const fb = smartFallbackReply(text, history);
     await speakFn(fb);
     showCloudWarn(bubble, cloudAuthFailed);
     return fb;
@@ -1578,7 +1770,7 @@ async function cloudSpeakReply(text, bubble, speakFn) {
       setStatus('云端 AI 异常 · 内置回复中', 'error');
     }
     // 用和极速模式同一套“有情商”的内置回复兜底，而不是随便丢一句通用安慰
-    const fb = smartFallbackReply(text);
+    const fb = smartFallbackReply(text, history);
     await speakFn(fb);
     showCloudWarn(bubble, msg);
     return fb;
@@ -2159,15 +2351,15 @@ async function handleSend() {
       out = await cloudSpeakReply(text, bubble, speak);
     } else if (IS_MOBILE && !generator) {
       // 手机极速模式：不经过大模型，用内置高情商接话直接秒回（不再把“你在干嘛”答成通用安慰）
-      await speak(smartFallbackReply(text));
+      await speak(smartFallbackReply(text, history));
     } else {
       const bare = (x) => (x || '').replace(/[\s，。！？,.!?~…、；;：:"'「」“”()（）]/g, '');
       const prevBot = [...history].reverse().find((m) => m.role === 'assistant');
       const prevText = prevBot ? prevBot.content : '';
       // 明显的日常聊天（“你在干嘛 / 吃了吗 / 讲个笑话”）先用内置快速接话，不用让手机本地模型慢慢算
-      const casual = casualReply(text);
-      if (casual) {
-        await speak(casual);
+      const quick = quickReply(text, history);
+      if (quick) {
+        await speak(quick);
       } else {
         // 先让“晚风正在想怎么回你…”这一帧画出来，再开始算，避免一点发送界面就像卡死
         await new Promise((r) => { let done = false; const fin = () => { if (!done) { done = true; r(); } }; requestAnimationFrame(fin); setTimeout(fin, 60); });
@@ -2210,14 +2402,14 @@ async function handleSend() {
           scrollToBottom();
         } else {
           // 不重复生成第二次（避免等待直接翻倍），直接换内置高情商兜底
-          await speak(smartFallbackReply(text));
+          await speak(smartFallbackReply(text, history));
         }
       }
     }
   } catch (e) {
     console.error(e);
     bubble.classList.remove('typing');
-    out = smartFallbackReply(text);
+    out = smartFallbackReply(text, history);
     bubble.textContent = out;
   }
 
