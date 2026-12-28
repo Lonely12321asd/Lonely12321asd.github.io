@@ -217,6 +217,17 @@ h1 {
   transition: width 0.25s ease;
 }
 
+/* 读入内存 / 初始化阶段没有真实字节进度：用滚动条表示“正在处理”，不再伪造百分比 */
+.bar.indeterminate > i {
+  width: 40%;
+  transition: none;
+  animation: loadSlide 1.25s ease-in-out infinite;
+}
+@keyframes loadSlide {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(300%); }
+}
+
 .retry-btn {
   margin-top: 12px;
   border: none;
@@ -329,13 +340,27 @@ button#send:disabled { opacity: 0.5; cursor: not-allowed; }
 .desktop-btn:hover { background: var(--accent); color: #fff; }
 
 .desktop-hint { font-size: 11px; color: var(--sub); }
-/* 右上角按钮组（PWA 安装按钮 + 手机端安装包） */
+/* 右上角按钮组（PWA 安装按钮 + 手机端模式切换 + 手机端安装包） */
 .header-actions {
   margin-left: auto;
   display: flex;
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
+}
+
+/* 手机端：模式切换按钮直接并排放在“手机版安装包”左侧（桌面端隐藏，桌面端仍用聊天区模式卡） */
+.mobile-mode-actions {
+  display: none;
+  align-items: center;
+  gap: 4px;
+}
+.mobile-mode-actions[hidden] { display: none !important; }
+.mobile-mode-actions .mode-btn {
+  padding: 5px 7px;
+  font-size: 11px;
+  line-height: 1.2;
+  font-weight: 600;
 }
 
 /* 手机版安装包按钮（手机端专用放右上角，电脑端和电脑网页版不显示） */
@@ -374,14 +399,17 @@ button#send:disabled { opacity: 0.5; cursor: not-allowed; }
 /* 手机端（含手机网页版、手机桌面版外壳，含横屏）：安装包入口移到右上角，底部不再占位置 */
 @media (max-width: 760px), (hover: none) and (pointer: coarse) {
   header {
-    padding: 12px 12px calc(10px + env(safe-area-inset-top, 0px));
-    padding-top: calc(12px + env(safe-area-inset-top, 0px));
-    gap: 8px;
+    padding: 10px 10px calc(8px + env(safe-area-inset-top, 0px));
+    padding-top: calc(10px + env(safe-area-inset-top, 0px));
+    gap: 7px;
   }
-  .avatar { width: 38px; height: 38px; }
-  .title-wrap { flex: 1 1 auto; }
-  h1 { font-size: 18px; }
-  .android-top-btn { display: inline-flex; font-size: 11.5px; padding: 5px 9px; }
+  .avatar { width: 34px; height: 34px; border-radius: 10px; }
+  .title-wrap { flex: 1 1 auto; min-width: 48px; }
+  h1 { font-size: 17px; }
+  .header-actions { gap: 4px; }
+  .mobile-mode-actions { display: flex; }
+  .android-top-btn { display: inline-flex; font-size: 11px; padding: 5px 8px; }
+  .mobile-mode-actions .mode-btn { padding: 5px 7px; font-size: 11px; }
   /* 手机端只保留右上角这一个安装入口（Android 装 APK），避免 PWA 安装按钮和它挤在一起；电脑端仍保留 PWA 按钮 */
   .install-btn { display: none !important; }
   .android-footer-btn { display: none; }

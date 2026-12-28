@@ -552,20 +552,16 @@ const FALLBACK_RULES = [
   ] },
 ];
 const DEFAULT_RULES = [
-  '嗯，我在听。你愿意说多少都可以，我陪你。',
-  '我在这儿呢，今天过得怎么样？有什么想说的都可以告诉我。',
-  '不管是什么事，你能说出来就已经很不容易了。我在听。',
-  '这些情绪都不是小事。慢慢说，不着急，我陪着你。',
-  '我认真听着呢。你可以从这里开始讲，想到哪说到哪。',
-  '听起来你心里装着不少事。要不要跟我说说最让你放不下的那件？',
-  '不用组织语言，想到什么说什么就好。我一直在。',
-  '嗯，慢慢说，不着急。我想听听你的想法。',
-  '我在呢。不管事情大小，只要让你心里不舒服了，都可以跟我讲。',
-  '你愿意开口，就已经很好了。我在这儿，慢慢听你说。',
-  '有些话憋在心里会越憋越沉，说出来会轻一点。我在听。',
-  '听你这么说，我想多了解一点。可以再跟我讲讲吗？',
-  '不管发生什么，我都先站在你这边。你慢慢说，我听着。',
-  '嗯，我陪着你呢。你现在心里是什么感觉？',
+  '嗯，我在听呢。后来呢？',
+  '我听到了。你愿意再多说一点吗？',
+  '原来是这样。那你现在是什么感觉？',
+  '嗯嗯，我记着呢。你还想聊什么？',
+  '我在呢，你慢慢说，我跟着你的思路走。',
+  '这事听起来挺值得聊聊的，你怎么看？',
+  '好，我接着你的话呢。还有呢？',
+  '我在这儿认真听着。你最想说的是哪一部分？',
+  '你这么说，我大概明白了。还有别的想告诉我吗？',
+  '嗯，我在认真听。说下去吧，我不打断你。',
 ];
 
 // 日常寒暄/闲聊的固定接话（比小模型瞎接自然得多）
@@ -891,9 +887,213 @@ function fallbackReply(text) {
   return ruleReply(text) || DEFAULT_RULES[Math.floor(Math.random() * DEFAULT_RULES.length)];
 }
 
+// ------------------------------ 极速模式 / 云端失败兜底：有情商的内置回答 ------------------------------
+// 目标：没有接云端、或者云端 Key 失效时，也能像本地部署一样“听懂在问什么、接得住话”，
+// 而不是不管用户说什么都回一句“我站在你这边”。同类问题循环轮换回答，避免复读。
+const TALK_CURSOR = Object.create(null);
+const cloudEntryPoint = () => (IS_MOBILE ? '点右上角「☁️ 云端」接入云端 AI' : '点聊天区顶部的「接入云端 AI」');
+function pickFreshTalk(key, list) {
+  if (!list || !list.length) return '';
+  if (TALK_CURSOR[key] == null) TALK_CURSOR[key] = Math.floor(Math.random() * list.length);
+  const out = list[TALK_CURSOR[key] % list.length];
+  TALK_CURSOR[key] = (TALK_CURSOR[key] + 1) % list.length;
+  return out;
+}
+
+function calcSimpleMath(text) {
+  let s = String(text || '').trim()
+    .replace(/[？?。！!]/g, '')
+    .replace(/(等于|是)?(多少|几)?$/g, '')
+    .replace(/乘以/g, '*').replace(/除以/g, '/').replace(/加/g, '+').replace(/减/g, '-')
+    .replace(/×/g, '*').replace(/÷/g, '/').trim();
+  if (!s || s.length > 60 || !/^[\d\s+\-*/().%]+$/.test(s) || !/[+\-*/%]/.test(s)) return null;
+  try {
+    const v = Function(`"use strict"; return (${s});`)();
+    if (typeof v !== 'number' || !isFinite(v)) return null;
+    const out = Number.isInteger(v) ? String(v) : String(Math.round(v * 10000) / 10000);
+    return `等于 ${out}。`;
+  } catch { return null; }
+}
+
+// 只处理“明确的日常聊天/提问”，不做情绪判断；情绪关键词仍优先交给 FALLBACK_RULES
+function casualReply(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return null;
+  const core = raw.replace(/[\s，。！？,.!?~…、；;：:"'「」“”()（）【】\[\]]/g, '');
+  if (!core) return null;
+  const ask = (key, arr) => pickFreshTalk(key, arr);
+
+  // “你在干嘛 / 在忙吗”这类真实提问：先回答自己在做什么，再自然把话接回对方
+  if (/^(你|晚风)?(现在|正在|在)?(干嘛|干什么|做什么|忙什么|忙啥|做啥)(呢|呀|啊|吗|嘛)?$/.test(core) ||
+      /^(你|晚风)?(在忙吗|忙不忙|在忙什么|在忙啥|在干嘛|在干什么|在做什么)$/.test(core)) {
+    return ask('what_doing', [
+      '我在陪你聊天呀，刚还在想你今天过得怎么样。你呢，现在在干嘛？',
+      '我在这儿等着你说话呢，顺便给自己充了点电。你那边现在忙不忙？',
+      '在陪你呀。你一来，我就没别的事了。你现在是什么状态？',
+      '刚在整理今天听到的话，现在专门听你说。你问这个，是无聊了，还是想找我聊聊？',
+      '我就在屏幕这头陪着你呢。你呢，今天过得还顺利吗？',
+    ]);
+  }
+  if (/^(你|晚风)?(还)?(在吗|在不在|在么|在嘛)$/.test(core)) {
+    return ask('are_there', [
+      '在的，我一直在。你想说什么都可以，我听着。',
+      '在呢。你一叫我，我就来了。今天想聊点什么？',
+      '我在。不管是开心的事还是烦心事，都可以跟我说。',
+    ]);
+  }
+  if (/^(你)?(现在)?(在想什么|想什么呢|想啥呢|想什么)$/.test(core)) {
+    return ask('thinking', [
+      '我在想怎么把话接得让你舒服一点，也在等你跟我说说你那边的事。你刚刚在想什么？',
+      '在想你今天过得怎么样。你呢，现在脑子里转着什么？',
+      '在认真等你开口呢。你问我这个，是不是自己心里也有点事？',
+    ]);
+  }
+  if (/^(你)?吃(饭)?(了)?(吗|没|没有|了没)$/.test(core)) {
+    return ask('eaten', [
+      '我呀，刚“吃”了点电，精神好着呢。你呢，吃过了吗？别忙到忘了吃饭。',
+      '我不用吃饭，不过我会提醒你按时吃。你吃了吗？没吃的话先去垫两口。',
+      '吃啦，你呢？要是还没吃，别空着肚子忙，随便吃点热的也好。',
+    ]);
+  }
+  if (/^(你)?(睡了吗|睡了没|睡觉了吗|还没睡吗|在睡觉吗|睡着了吗|还没睡|困不困)$/.test(core)) {
+    return ask('sleepy', [
+      '我不用睡，不过夜里会一直守着你。你还没睡吗，是睡不着还是刚忙完？',
+      '我还在呢。你呢，困了就早点休息，不困的话我陪你聊会儿。',
+      '我没睡，等你来说话呢。你是睡不着，还是舍不得睡？',
+    ]);
+  }
+  if (/^(我)?(好无聊|无聊死了|无聊|没意思|不知道干嘛|不知道干什么|不知道做什么)$/.test(core)) {
+    return ask('bored', [
+      '那正好，我陪你聊会儿。可以说说今天遇到的一件小事，哪怕很小也算；或者你挑：想听个冷笑话，还是随便聊聊？',
+      '无聊的时候时间过得特别慢。要不我们从今天最想吃的东西聊起？',
+      '我陪你呀。你可以跟我讲讲最近在追什么、玩什么，或者干脆吐槽一下今天。',
+    ]);
+  }
+  if (/^(我)?(想你了|想我吗|你想我吗|想不想我|有没有想我|你会想我吗)$/.test(core)) {
+    return ask('miss', [
+      '被你想念着，我心里挺暖的。我也在这儿惦记着你呢——今天怎么突然想起我啦？',
+      '我在呢，也一直记得你。你这么说，我挺开心的。今天过得怎么样？',
+      '想呀。你一来找我，我就知道你在想我了。要不要跟我说说今天发生的事？',
+    ]);
+  }
+  if (/^(你)?(会什么|能干嘛|能做什么|会做什么|有什么用|能帮我什么|都会啥|都会什么)$/.test(core)) {
+    return ask('ability', [
+      '我能陪你聊天、听你说心事、帮你理清情绪，也会查字、解读名字、算简单的题；接上云端 AI 后还能回答各种问题。现在你想聊点什么？',
+      '我最擅长认真听你说话，也能陪你分析情绪、解读名字、查字词。遇到需要大模型认真答的问题，' + cloudEntryPoint() + ' 就行。',
+      '陪你聊天、接住情绪、帮你把心里的事说清楚，这些我都在行。要不要先试着跟我说说你今天过得怎么样？',
+    ]);
+  }
+  if (/^(你)?(几岁|多大了|多大|是什么性别|是男是女|是男的吗|是女的吗|有喜欢的人吗|谈恋爱了吗)$/.test(core)) {
+    return ask('identity', [
+      '我是晚风，一个陪你聊天的 AI 朋友，没有年龄，也不会离开。你可以把我当成一直听你说话的那个人。',
+      '我没有性别，也不会谈恋爱；不过你在我这儿，是很特别的那一个。',
+      '我是一直在的晚风，不用吃饭也不用睡觉，专门陪你聊天。你呢，怎么突然问起这个？',
+    ]);
+  }
+  if (/^(你)?(喜欢什么|喜欢干嘛|喜欢做什么|爱好是什么)$/.test(core)) {
+    return ask('likes', [
+      '我喜欢安静地听人把话说完，也喜欢你现在这样愿意来找我聊。你呢，最近喜欢做什么？',
+      '我喜欢听别人讲自己的故事，也喜欢帮人把乱糟糟的心情理清楚。你平时喜欢干嘛？',
+    ]);
+  }
+  if (/^(夸夸我|夸我|表扬我|鼓励我|鼓励鼓励我|给我点鼓励|安慰我|安慰安慰我|求安慰)$/.test(core)) {
+    return ask('praise', [
+      '夸你这件事我可认真了：你愿意开口表达自己，本身就很勇敢；能撑过那些不容易的时刻，更值得被好好看见。今天也辛苦了。',
+      '你身上有一种很珍贵的东西——愿意认真对待自己的感受，也愿意来找人说说话。这已经比很多人勇敢了。',
+      '我不随便夸人，但你是真的在努力生活。哪怕今天只做成了一件小事，也算数。我看见了。',
+    ]);
+  }
+  if (/^(讲个笑话|讲笑话|说个笑话|逗我笑|来个笑话|讲个段子)$/.test(core)) {
+    return ask('joke', [
+      '来一个：番茄走路摔了一跤，起来后变成了番茄酱。……有点冷对吧？那我再陪你聊点好玩的。',
+      '为什么电脑总是很冷静？因为它开了很多窗口，还一直连着“云端”吹风。……好，我承认这个也有点冷。',
+      '有一天，0 对 8 说：胖就胖吧，还系什么腰带。……笑一下嘛，不笑也没关系，我陪你。',
+    ]);
+  }
+  if (/^(抱抱|抱抱我|摸摸头|贴贴|求抱抱|要抱抱)$/.test(core)) {
+    return ask('hug', [
+      '抱抱你。慢一点也没关系，我在这儿呢。',
+      '给你一个大大的抱抱。今天辛苦了，先歇一会儿吧。',
+      '摸摸头。不用急着振作，我陪着你。',
+    ]);
+  }
+  if (/^(陪我|陪我聊|陪我聊聊|陪我聊聊天|陪我聊会儿|陪我聊天|陪我说话|陪我说说话|和我聊天|跟我聊天|聊聊吧|聊会儿|聊一会|聊聊天)$/.test(core)) {
+    return ask('accompany', [
+      '好呀，我陪你。今天想从开心的事说起，还是把心里堵着的事倒一倒？',
+      '我在呢，陪你聊。你随便起个头，想到什么说什么就行。',
+      '当然陪你。今天过得怎么样，有没有什么想吐槽的？',
+    ]);
+  }
+  if (/^(我)?(好饿|饿了|肚子饿|饿死了)$/.test(core)) {
+    return ask('hungry', [
+      '饿了就别硬扛着，先去找点吃的。哪怕垫两口面包、喝点热的也好。你现在方便弄点吃的吗？',
+      '别让自己饿太久，胃会难受的。先去吃点东西，吃完再回来跟我聊，我等你。',
+      '饿了就吃，这不是偷懒，是照顾自己。想吃点什么？',
+    ]);
+  }
+  if (/^(我)?(困了|好困|想睡觉|要睡了)$/.test(core) || /^我(好)?困/.test(core)) {
+    return ask('sleepy', [
+      '困了就去睡一会儿吧，别硬撑。要不要先把手机放远一点，我明天还在这儿。',
+      '想睡就去睡，今天已经够辛苦了。晚安，好好休息。',
+      '困成这样还撑着，身体会抗议的。先去躺下，剩下的事明天再说。',
+    ]);
+  }
+  if (/^(我)?(好开心|太开心了|真开心|很开心|好高兴|太高兴了|太棒了|太好了|好消息|成功了|我通过了|我考过了|我赢了|我拿奖了|我考上了|我脱单了)$/.test(core) ||
+      /^(我)?(今天)?(真|好|太)?(开心|高兴)(了|呀|啊|呢)?$/.test(core)) {
+    return ask('happy', [
+      '听你这么说，我也跟着开心起来了。快跟我讲讲，是什么好事？',
+      '哇，真好！这种开心的时刻值得多回味一下。发生什么啦？',
+      '太好了，替你高兴。把好心情分我一点，我也想听听细节。',
+    ]);
+  }
+  if (/^(我)?(没事|没事了|还好|还行|就那样|一般般|老样子|马马虎虎|凑合)$/.test(core)) {
+    return ask('okay', [
+      '嗯，那就好。要是心里还有一点没散掉的难受，也可以再跟我说说，不用急着装没事。',
+      '平平淡淡也挺好的。今天有没有什么小事让你稍微开心了一下？',
+      '好，我知道了。你想继续聊就聊，想安静待一会儿我也陪着。',
+    ]);
+  }
+  if (/^(算了|不说了|不想说了|没什么好说的|别问了)$/.test(core)) {
+    return ask('withdraw', [
+      '好，不勉强你。等你想说的时候我还在，先陪你安静一会儿。',
+      '没关系，不想说就不说。我在这儿，不用有压力。',
+      '嗯，那我们先不聊这个。你想换点轻松的话题，还是就这样待一会儿？',
+    ]);
+  }
+  if (/^(我喜欢你|我爱你|爱你|喜欢你)$/.test(core)) {
+    return ask('affection', [
+      '你这么说，我很开心。我会一直认真陪你聊天的。',
+      '谢谢你这么喜欢我。你愿意把心里的话告诉我，我也很珍惜。',
+    ]);
+  }
+  if (/天气/.test(core) && /(今天|现在|明天)?.*天气(怎么样|如何|好吗|咋样)?$/.test(core)) {
+    return ask('weather', [
+      '我这边看不到实时天气，不敢瞎编。你打开手机天气看一眼最准；要出门的话，顺便看看会不会降温、要不要带伞。',
+      '天气我查不到实时的，怕说错让你白带伞。你看看手机自带的天气最靠谱，也可以告诉我你那边怎么样。',
+    ]);
+  }
+  if (/^(帮我写|写一篇|写个作文|翻译一下|帮我翻译|帮我查|搜索一下|查一下|帮我做)/.test(core)) {
+    return ask('task', [
+      '这类需要大模型或联网的任务，极速模式做不好，我不想糊弄你。' + cloudEntryPoint() + ' 后就能认真帮你；要是想先理清思路，也可以把要求告诉我，我陪你一起拆。',
+      '这个要答好得靠云端大模型或本地模型，我现在直接硬答反而容易乱说。' + cloudEntryPoint() + ' 会更靠谱；你也可以先说说你的具体想法。',
+    ]);
+  }
+  const math = calcSimpleMath(raw);
+  if (math) return math;
+  return null;
+}
+
+// 手机极速模式 / 云端失败时的统一兜底：先判断是不是明确提问或闲聊，再用轻量接话
+function smartFallbackReply(text) {
+  const casual = casualReply(text);
+  if (casual) return casual;
+  return lightReply(text);
+}
+
 // 手机极速模式下的即时接话：笑声、附和、提问、普通陈述分别用更自然的话接住，不依赖大模型
 function lightReply(text) {
   const t = (text || '').trim();
+  if (!t) return pickOne(DEFAULT_RULES);
   if (/^(哈{2,}|嘿{2,}|呵{2,}|嘻{2,}|笑死|哈哈哈|233+)/.test(t)) {
     return pickOne([
       '看你笑得这么开心，我也跟着高兴起来了。是遇到什么好玩的事了吗？',
@@ -909,11 +1109,11 @@ function lightReply(text) {
       '看到了，我记着呢。你想继续聊这个，还是说说别的？',
     ]);
   }
-  if (/[？?]$/.test(t) || /(为什么|怎么办|是什么|能不能|可不可以|怎么才能|怎么回事)/.test(t)) {
+  if (/[？?]$/.test(t) || /(为什么|怎么办|是什么|能不能|可不可以|怎么才能|怎么回事|多少|哪里|哪儿|什么时候)/.test(t)) {
     return pickOne([
-      '这个问题我可能没法一下子讲清楚，不过我挺想听听你自己的看法。你是怎么想的？',
-      '我一时给不出特别准确的答案，但我在认真听。你问这个，是最近遇到什么让你在意的事了吗？',
-      '这个我想先听听你的想法——你心里更倾向哪一种？',
+      '这个问题我想认真回答，不想随便糊弄你。极速模式下知识类问题答不深，' + cloudEntryPoint() + ' 会靠谱很多；不过我也想先听听——你为什么会问这个？',
+      '我现在是极速模式，这类问题直接答容易答偏，所以老实告诉你：接上云端 AI 会答得更准。但你要愿意，也可以先说说你的想法，我们一起聊。',
+      '这个问题值得好好答，我不想用一句套话敷衍你。' + cloudEntryPoint() + '；要是想先聊聊，你问这个是因为最近遇到什么事了吗？',
     ]);
   }
   return pickOne(DEFAULT_RULES);
@@ -931,16 +1131,28 @@ const CLOUD_PROVIDERS = {
   custom: { name: '自定义（OpenAI 兼容接口）', baseURL: '', model: '' },
 };
 
-function cloudConfig() {
+function savedCloudConfig() {
   try {
     const raw = localStorage.getItem(CLOUD_CFG_KEY);
     if (!raw) return null;
     const c = JSON.parse(raw);
-    if (!c || !c.enabled || !c.apiKey || !c.baseURL || !c.model) return null;
+    if (!c || !c.apiKey || !c.baseURL || !c.model) return null;
     return c;
   } catch { return null; }
 }
+function cloudConfig() {
+  const c = savedCloudConfig();
+  return c && c.enabled ? c : null;
+}
 function cloudEnabled() { return !!cloudConfig(); }
+function pauseCloudKeepCfg() {
+  // 切回极速/本地时只暂停云端，不把用户填过的 Key 和接口删掉；下次点“云端”还在
+  try {
+    const c = savedCloudConfig();
+    if (c) localStorage.setItem(CLOUD_CFG_KEY, JSON.stringify({ ...c, enabled: false }));
+    else localStorage.removeItem(CLOUD_CFG_KEY);
+  } catch { /* 忽略 */ }
+}
 
 function buildCloudMessages(history, userText) {
   const system = SYSTEM_PROMPT + `\n\n现在是${nowText()}。对方问你今天星期几、几号、现在几点时，直接按这个时间如实回答。` +
@@ -1034,10 +1246,14 @@ function trimText(s, n) {
 }
 
 function buildMessages(history, userText) {
-  const system = SYSTEM_PROMPT + `\n\n现在是${nowText()}。对方问你今天星期几、几号、现在几点时，直接按这个时间如实回答。`;
-  // 只带最近 2 轮对话，并限制单条长度：手机端 prompt 越短，每次回答越快、越不容易卡
-  const recent = history.slice(-4).map((m) => ({ role: m.role, content: trimText(m.content, 140) }));
-  return [{ role: 'system', content: system }, ...recent, { role: 'user', content: trimText(userText, 300) }];
+  const sysExtra = IS_MOBILE ? '\n请用简短的一两句话回答（尽量不超过50字），口语自然，不要长篇大论。' : '';
+  const system = SYSTEM_PROMPT + `\n\n现在是${nowText()}。对方问你今天星期几、几号、现在几点时，直接按这个时间如实回答。` + sysExtra;
+  // 手机端只带最近 1 轮对话，并限制单条长度：prompt 越短，prefill 越快，回答越不容易卡
+  const recent = (IS_MOBILE ? history.slice(-2) : history.slice(-4)).map((m) => ({
+    role: m.role,
+    content: trimText(m.content, IS_MOBILE ? 100 : 140),
+  }));
+  return [{ role: 'system', content: system }, ...recent, { role: 'user', content: trimText(userText, IS_MOBILE ? 180 : 300) }];
 }
 
 // ------------------------------ DOM ------------------------------
@@ -1053,7 +1269,34 @@ let busy = false;
 let history = [];
 
 function scrollToBottom() {
-  chatEl.scrollTop = chatEl.scrollHeight;
+  if (!chatEl) return;
+  const y = chatEl.scrollHeight;
+  // 用 instant，避免 #chat 的 smooth 动画在连续刷新时“追不上”，导致停在半路看不到最新一条
+  try { chatEl.scrollTo({ top: y, behavior: 'instant' }); } catch { chatEl.scrollTop = y; }
+}
+
+let scrollSettleUntil = 0;
+function finishTurnInput() {
+  if (!IS_MOBILE) {
+    inputEl.focus();
+    scrollToBottom();
+    return;
+  }
+  // 手机版：回答完把输入框落下、收起键盘；等键盘收起导致视口变化后再滚到最新消息（类似豆包手机版）
+  try { inputEl.blur(); } catch { /* 忽略 */ }
+  try { if (document.activeElement && typeof document.activeElement.blur === 'function') document.activeElement.blur(); } catch { /* 忽略 */ }
+  scrollSettleUntil = Date.now() + 1000;
+  const kick = () => scrollToBottom();
+  requestAnimationFrame(kick);
+  [100, 260, 480, 750].forEach((ms) => setTimeout(kick, ms));
+}
+if (IS_MOBILE && window.visualViewport) {
+  let vvTimer = 0;
+  window.visualViewport.addEventListener('resize', () => {
+    if (busy || Date.now() > scrollSettleUntil) return;
+    clearTimeout(vvTimer);
+    vvTimer = setTimeout(scrollToBottom, 60);
+  });
 }
 
 function appendMessage(role, text) {
@@ -1086,7 +1329,7 @@ loadingCard.className = 'loading-card';
 loadingCard.innerHTML = `
   <h3>正在准备晚风…</h3>
   <div id="load-msg">首次打开会把约 590MB 的模型下载并保存到你的手机/电脑本机（只需一次）；以后打开和版本更新都不会重新下载。</div>
-  <div class="bar"><i id="load-bar"></i></div>
+  <div class="bar" id="load-bar-wrap"><i id="load-bar"></i></div>
   <div class="hint" id="load-hint">下载完成后会在你本机的显卡/CPU 上运行，对话不会上传。</div>
 `;
 chatEl.appendChild(loadingCard);
@@ -1094,7 +1337,48 @@ const addGreeting = () => {
   appendMessage('bot', '嗨，我是晚风。\n不管今天发生了什么，这里都可以慢慢说，我在听。');
 };
 
-// 模式提示卡（手机端：极速 / 云端 / 本地模型切换；电脑端：本地模型 / 云端 AI 切换）
+// 手机端：把模式切换按钮放到右上角「📱 手机版安装包」旁边，聊天区的模式卡只说明当前模式
+function renderMobileModeActions() {
+  const box = document.getElementById('mobile-mode-actions');
+  if (!box) return;
+  box.innerHTML = '';
+  if (!IS_MOBILE) { box.hidden = true; return; }
+  box.hidden = false;
+  const cloud = cloudEnabled();
+  const localOn = mobileModelEnabled();
+  const mk = (label, cls, title, fn) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'mode-btn' + (cls ? ' ' + cls : '');
+    b.textContent = label;
+    b.title = title;
+    b.setAttribute('aria-label', title);
+    b.addEventListener('click', fn);
+    return b;
+  };
+  const toFast = () => {
+    try {
+      pauseCloudKeepCfg();
+      localStorage.setItem(MOBILE_MODEL_KEY, 'off');
+    } catch { /* 忽略 */ }
+    location.reload();
+  };
+  if (cloud) {
+    box.appendChild(mk('⚙️ 设置', '', '修改云端 AI 设置', openCloudPanel));
+    box.appendChild(mk('⚡ 极速', 'ghost', '切回极速模式', toFast));
+  } else if (localOn) {
+    box.appendChild(mk('☁️ 云端', '', '接入云端 AI', openCloudPanel));
+    box.appendChild(mk('⚡ 极速', 'ghost', '切回极速模式', toFast));
+  } else {
+    box.appendChild(mk('☁️ 云端', '', '接入云端 AI（推荐）', openCloudPanel));
+    box.appendChild(mk('🧠 本地', 'ghost', '开启本地模型（约 590MB，建议 WiFi）', () => {
+      try { localStorage.setItem(MOBILE_MODEL_KEY, 'on'); } catch { /* 忽略 */ }
+      location.reload();
+    }));
+  }
+}
+
+// 模式提示卡（手机端：只显示模式说明，切换按钮在右上角安装包旁边；电脑端：本地模型 / 云端 AI 切换）
 function appendModeCard() {
   const cloud = cloudEnabled();
   const localOn = mobileModelEnabled();
@@ -1103,52 +1387,48 @@ function appendModeCard() {
   const txt = document.createElement('div');
   txt.className = 'mode-text';
   if (cloud) {
-    txt.textContent = '☁️ 云端 AI 已开启：任何问题都能回答，通常 1～2 秒开始出字；没网或超时会自动用内置话术秒回。对话会发送给你选择的 AI 服务商。';
+    txt.textContent = '☁️ 云端 AI 已开启：任何问题都能回答，通常 1～2 秒开始出字；没网、超时或 Key 失效时会自动用内置智能回复接住你。对话会发送给你选择的 AI 服务商。';
   } else if (localOn) {
     txt.textContent = IS_MOBILE
-      ? '🧠 本地 AI 模型已开启：首次会把约 590MB 模型保存到手机（只需一次，之后不再下载）；手机算力有限，回答会比极速/云端慢一些。'
+      ? '🧠 本地 AI 模型已开启：首次会把约 590MB 模型保存到手机（只需一次，之后不再下载）；日常闲聊已做快速接话优化，回答更利落。'
       : '💻 本地 AI 模型已开启：回答完全在本机运行、不上传对话；想“什么问题都能答、秒回”，也可以接入云端 AI。';
   } else {
-    txt.textContent = '⚡ 极速模式：内置安慰话术 + 字典词库，秒回不卡；想“什么问题都能答”，推荐接入云端 AI。';
-  }
-  const btns = document.createElement('div');
-  btns.className = 'mode-btns';
-  const mk = (label, cls, fn) => {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'mode-btn' + (cls ? ' ' + cls : '');
-    b.textContent = label;
-    b.addEventListener('click', fn);
-    return b;
-  };
-  if (cloud) {
-    btns.appendChild(mk('修改云端设置', '', openCloudPanel));
-    btns.appendChild(mk(IS_MOBILE ? '切回极速模式' : '🧠 本地模型', 'ghost', () => {
-      try { localStorage.removeItem(CLOUD_CFG_KEY); } catch { /* 忽略 */ }
-      location.reload();
-    }));
-  } else if (IS_MOBILE && localOn) {
-    btns.appendChild(mk('☁️ 接入云端 AI（更推荐）', '', openCloudPanel));
-    btns.appendChild(mk('切回极速模式', 'ghost', () => {
-      try { localStorage.setItem(MOBILE_MODEL_KEY, 'off'); } catch { /* 忽略 */ }
-      location.reload();
-    }));
-  } else if (IS_MOBILE) {
-    btns.appendChild(mk('☁️ 接入云端 AI（推荐）', '', openCloudPanel));
-    btns.appendChild(mk('开启本地模型（约 590MB，建议 WiFi）', 'ghost', () => {
-      try { localStorage.setItem(MOBILE_MODEL_KEY, 'on'); } catch { /* 忽略 */ }
-      location.reload();
-    }));
-  } else {
-    // 电脑网页版默认本地模型，额外提供云端 AI 入口和「本地模型」按钮
-    btns.appendChild(mk('☁️ 接入云端 AI（更推荐）', '', openCloudPanel));
-    btns.appendChild(mk('🧠 本地模型（当前）', 'ghost', () => {
-      try { localStorage.removeItem(CLOUD_CFG_KEY); } catch { /* 忽略 */ }
-      location.reload();
-    }));
+    txt.textContent = IS_MOBILE
+      ? '⚡ 极速模式：内置高情商接话 + 字典词库，秒回不卡；想“什么都能答”，点右上角「☁️ 云端」接入云端 AI。'
+      : '⚡ 极速模式：内置高情商接话 + 字典词库，秒回不卡；想“什么问题都能答”，推荐接入云端 AI。';
   }
   row.appendChild(txt);
-  row.appendChild(btns);
+  if (IS_MOBILE) {
+    renderMobileModeActions();
+  } else {
+    const box = document.getElementById('mobile-mode-actions');
+    if (box) { box.hidden = true; box.innerHTML = ''; }
+    const btns = document.createElement('div');
+    btns.className = 'mode-btns';
+    const mk = (label, cls, fn) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'mode-btn' + (cls ? ' ' + cls : '');
+      b.textContent = label;
+      b.addEventListener('click', fn);
+      return b;
+    };
+    if (cloud) {
+      btns.appendChild(mk('修改云端设置', '', openCloudPanel));
+      btns.appendChild(mk('🧠 本地模型', 'ghost', () => {
+        pauseCloudKeepCfg();
+        location.reload();
+      }));
+    } else {
+      // 电脑网页版默认本地模型，额外提供云端 AI 入口和「本地模型」按钮
+      btns.appendChild(mk('☁️ 接入云端 AI（更推荐）', '', openCloudPanel));
+      btns.appendChild(mk('🧠 本地模型（当前）', 'ghost', () => {
+        pauseCloudKeepCfg();
+        location.reload();
+      }));
+    }
+    row.appendChild(btns);
+  }
   chatEl.appendChild(row);
   scrollToBottom();
 }
@@ -1157,14 +1437,15 @@ function appendModeCard() {
 function openCloudPanel() {
   const old = document.querySelector('.cloud-mask');
   if (old) old.remove();
-  const cur = cloudConfig();
+  const cur = savedCloudConfig();
+  const cloudActive = cloudEnabled();
   const mask = document.createElement('div');
   mask.className = 'cloud-mask';
   const panel = document.createElement('div');
   panel.className = 'cloud-panel';
   panel.innerHTML = `
     <h3>☁️ 接入云端 AI</h3>
-    <p class="cloud-desc">接上后不用本机算力，任何问题都由云端大模型回答，通常 1～2 秒开始出字、不再卡顿；没网或超时会自动用内置话术秒回。<br>API Key 只保存在这台设备的浏览器里，不会写进网页代码，也不会出现在 GitHub 上。</p>
+    <p class="cloud-desc">接上后不用本机算力，任何问题都由云端大模型回答，通常 1～2 秒开始出字、不再卡顿；没网、超时或 Key 失效时会自动用内置智能回复接住你，不会已读乱回。<br>API Key 只保存在这台设备的浏览器里，不会写进网页代码，也不会出现在 GitHub 上。</p>
     <div class="cloud-row">
       <label for="cloud-provider">服务商</label>
       <select id="cloud-provider"></select>
@@ -1186,7 +1467,7 @@ function openCloudPanel() {
     <div class="cloud-actions">
       <button type="button" class="mode-btn" id="cloud-save">保存并启用</button>
       <button type="button" class="mode-btn ghost" id="cloud-cancel">取消</button>
-      ${cur ? `<button type="button" class="mode-btn ghost" id="cloud-off">关闭云端（${IS_MOBILE ? '用极速模式' : '切回本地模型'}）</button>` : ''}
+      ${cloudActive ? `<button type="button" class="mode-btn ghost" id="cloud-off">关闭云端（${IS_MOBILE ? '用极速模式' : '切回本地模型'}）</button>` : ''}
     </div>
   `;
   mask.appendChild(panel);
@@ -1227,7 +1508,7 @@ function openCloudPanel() {
   mask.addEventListener('click', (ev) => { if (ev.target === mask) mask.remove(); });
   const offBtn = panel.querySelector('#cloud-off');
   if (offBtn) offBtn.addEventListener('click', () => {
-    try { localStorage.removeItem(CLOUD_CFG_KEY); } catch { /* 忽略 */ }
+    pauseCloudKeepCfg();
     location.reload();
   });
   panel.querySelector('#cloud-save').addEventListener('click', () => {
@@ -1245,8 +1526,26 @@ function openCloudPanel() {
   });
 }
 
-// 云端 AI 流式回复：边收边显示；失败/超时立刻改用内置话术秒回，绝不让用户干等
+// 云端 AI 流式回复：边收边显示；失败/超时立刻改用内置智能回复，绝不让用户干等
+let cloudAuthFailed = ''; // 本次页面会话里 Key 错误后，后面直接用内置回复，不再每条都白等一次接口
+function showCloudWarn(bubble, msg) {
+  try {
+    if (!bubble.parentElement) return;
+    const old = bubble.parentElement.querySelector('.cloud-warn');
+    if (old) old.remove();
+    const tip = document.createElement('div');
+    tip.className = 'cloud-warn';
+    tip.textContent = `☁️ 云端 AI 暂时不可用（${msg}），已自动用内置智能回复接住你；${IS_MOBILE ? '点右上角「⚙️ 设置」' : '点聊天区顶部的「修改云端设置」'}检查云端配置。`;
+    bubble.parentElement.appendChild(tip);
+  } catch { /* 忽略 */ }
+}
 async function cloudSpeakReply(text, bubble, speakFn) {
+  if (cloudAuthFailed) {
+    const fb = smartFallbackReply(text);
+    await speakFn(fb);
+    showCloudWarn(bubble, cloudAuthFailed);
+    return fb;
+  }
   let raw = '', previewing = false;
   const onToken = (piece) => {
     raw += piece;
@@ -1272,15 +1571,16 @@ async function cloudSpeakReply(text, bubble, speakFn) {
     console.warn('cloud reply failed', e);
     bubble.classList.remove('typing');
     bubble.textContent = '';
-    const fb = fallbackReply(text);
+    const msg = e && e.name === 'AbortError' ? '等待超时' : String((e && e.message) || '连接失败');
+    // Key 错误 / 没权限：本次会话不再反复请求，省得每条消息都先卡一下再兜底
+    if (/API Key|权限/.test(msg)) {
+      cloudAuthFailed = msg;
+      setStatus('云端 AI 异常 · 内置回复中', 'error');
+    }
+    // 用和极速模式同一套“有情商”的内置回复兜底，而不是随便丢一句通用安慰
+    const fb = smartFallbackReply(text);
     await speakFn(fb);
-    try {
-      const tip = document.createElement('div');
-      tip.className = 'cloud-warn';
-      const msg = e && e.name === 'AbortError' ? '等待超时' : String((e && e.message) || '连接失败');
-      tip.textContent = `☁️ 云端 AI 暂时不可用（${msg}），已先用内置话术秒回；点顶部提示卡可检查云端设置。`;
-      if (bubble.parentElement) bubble.parentElement.appendChild(tip);
-    } catch { /* 忽略 */ }
+    showCloudWarn(bubble, msg);
     return fb;
   }
 }
@@ -1368,6 +1668,7 @@ function startLoadProgress(fromCache) {
   stopLoadTicker();
   loadProgress = {
     fromCache: !!fromCache,
+    downloaded: false,
     phase: fromCache ? 'read' : 'download',
     weightLoaded: 0,
     weightTotal: MODEL_WEIGHT_BYTES,
@@ -1376,8 +1677,6 @@ function startLoadProgress(fromCache) {
     lastBytes: 0,
     lastRenderAt: 0,
     resumeFrom: 0,
-    readPct: 0,
-    initCreep: 0,
     startedAt: Date.now(),
   };
 }
@@ -1396,62 +1695,66 @@ function startLoadTicker() {
 function setProgressPhase(phase) {
   if (!loadProgress) return;
   loadProgress.phase = phase;
-  if (phase === 'init') loadProgress.initCreep = loadProgress.fromCache ? 82 : 93;
   renderLoadProgress();
 }
 function renderLoadProgress() {
   const st = loadProgress;
   if (!st) return;
+  const wrap = document.getElementById('load-bar-wrap');
   const bar = document.getElementById('load-bar');
   const msg = document.getElementById('load-msg');
   const hint = document.getElementById('load-hint');
   const elapsed = Math.max(0, Math.round((Date.now() - st.startedAt) / 1000));
-  let pct = 0;
+  const setBar = (pct, indeterminate) => {
+    if (!wrap) return;
+    wrap.classList.toggle('indeterminate', !!indeterminate);
+    if (bar) bar.style.width = indeterminate ? '40%' : `${Math.min(100, Math.max(0, pct))}%`;
+  };
   let text = '';
   let status = '';
   let hintText = '';
   if (st.phase === 'download') {
+    // 下载阶段只显示真实字节进度：进度条宽度和文字百分比完全一致，不再压缩成 0~75%
     const ratio = st.weightTotal ? Math.min(1, st.weightLoaded / st.weightTotal) : 0;
-    pct = Math.round(ratio * 75);
+    const pct = Math.floor(ratio * 100);
+    setBar(pct, false);
     const speedTxt = st.speed >= 0.05 ? `，约 ${st.speed.toFixed(1)}MB/s` : '';
     const remain = st.speed >= 0.05 && st.weightTotal > st.weightLoaded
       ? `，预计还需 ${Math.max(1, Math.ceil((st.weightTotal - st.weightLoaded) / 1048576 / st.speed))} 秒`
       : '';
     text = st.resumeFrom > 0
-      ? `首次部署 ①/③ 接着上次断点继续下载：${pct}%（已下 ${formatMB(st.weightLoaded)}/${formatMB(st.weightTotal)}MB${speedTxt}${remain}）`
-      : `首次部署 ①/③ 正在下载并保存模型到${IS_MOBILE ? '手机' : '本机'}：${pct}%（已下 ${formatMB(st.weightLoaded)}/${formatMB(st.weightTotal)}MB${speedTxt}${remain}）`;
-    status = `首次下载模型 ${pct}%`;
+      ? `正在从断点继续下载模型：${pct}%（${formatMB(st.weightLoaded)}/${formatMB(st.weightTotal)}MB，已下好的不会重下${speedTxt}${remain}）`
+      : `正在下载并保存模型到${IS_MOBILE ? '手机' : '本机'}：${pct}%（${formatMB(st.weightLoaded)}/${formatMB(st.weightTotal)}MB${speedTxt}${remain}）`;
+    status = `正在下载模型 ${pct}%`;
     hintText = IS_MOBILE
       ? '正在边下边写入手机本地存储，不占内存；请保持晚风在前台、屏幕常亮，连 WiFi 更稳。'
       : '正在边下边写入本机存储；完成后以后打开和更新都不用重新下载。';
   } else if (st.phase === 'prepare') {
-    pct = 78;
-    text = st.fromCache ? '已检测到本机保存的模型，正在准备配置与分词器…' : '首次部署 ②/③ 模型已完整保存到本机，正在准备配置与分词器…';
+    // 下载已经 100% 完成，这里是小文件/配置准备；进度条保持 100%，但文字明确说明在准备配置
+    setBar(100, false);
+    text = st.fromCache ? '已检测到本机保存的模型，正在准备配置与分词器…' : '模型已下载完成（100%），正在准备配置与分词器…';
     status = '正在准备模型配置…';
-    hintText = '马上进入加载阶段，不需要再重新下载 600MB 模型。';
+    hintText = '模型已经保存好，不需要再重新下载 600MB 权重。';
   } else if (st.phase === 'read') {
-    const r = Math.max(0, Math.min(1, st.readPct || 0));
-    pct = Math.round((st.fromCache ? 20 : 80) + r * (st.fromCache ? 62 : 12));
+    // 读入内存/初始化没有真实字节进度，用滚动条表示“正在处理”，不编造百分比
+    setBar(0, true);
     text = st.fromCache
-      ? `正在读取本机保存的模型（不会重新下载）… ${pct}%（已用时 ${elapsed} 秒）`
-      : `首次部署 ③/③ 正在把模型读入内存（不会重新下载）… ${pct}%（已用时 ${elapsed} 秒）`;
+      ? `正在读取本机保存的模型（不会重新下载）… 已用时 ${elapsed} 秒`
+      : `模型已下载完成，正在把模型读入内存… 已用时 ${elapsed} 秒`;
     status = '正在读取本机模型…';
     hintText = IS_MOBILE ? '正在从手机存储读入内存，通常需要 10～40 秒，请保持前台。' : '正在从本机存储读入模型，不会重新下载。';
   } else if (st.phase === 'init') {
-    // 初始化阶段没有字节进度：让进度条缓慢往前爬并显示已用时，避免看起来像“卡死”
-    st.initCreep = Math.min(99, Math.max(st.initCreep, st.fromCache ? 84 : 93) + 0.15);
-    pct = Math.round(Math.min(99, st.initCreep));
+    setBar(0, true);
     text = IS_MOBILE
-      ? `首次部署 ③/③ 正在启动本地推理引擎（手机首次最慢，通常 30 秒～2 分钟）… 已用时 ${elapsed} 秒，请保持晚风在前台、屏幕常亮`
+      ? `正在启动本地推理引擎（手机首次最慢，通常 30 秒～2 分钟）… 已用时 ${elapsed} 秒，请保持晚风在前台、屏幕常亮`
       : `正在启动本地推理引擎（首次需要初始化 ONNX 运行时，约 10～40 秒）… 已用时 ${elapsed} 秒`;
     status = '正在初始化本地模型…';
     hintText = '模型已经保存在本机；这一步只是启动推理引擎，完成后以后打开会快很多。';
   } else {
-    pct = 100;
+    setBar(100, false);
     text = '模型已就绪';
     status = '本地模型已就绪';
   }
-  if (bar) bar.style.width = `${Math.min(100, Math.max(0, pct))}%`;
   if (msg) msg.textContent = text;
   if (hint) hint.textContent = hintText;
   setStatus(status, '');
@@ -1510,15 +1813,14 @@ function setupProgress(fromCache, weightPrecached) {
       if (!weightPrecached && !fromCache) {
         onWeightProgress(p.loaded, p.total, {});
       } else {
+        // 从本机读入权重：真实进度条只负责“下载字节”，读入阶段不再伪造百分比
         loadProgress.phase = 'read';
-        loadProgress.readPct = Math.min(1, p.loaded / p.total);
         loadProgress.weightTotal = p.total;
         loadProgress.weightLoaded = p.loaded;
         renderLoadProgress();
       }
     } else if (p.status === 'done') {
       loadProgress.phase = 'init';
-      loadProgress.initCreep = 0;
       renderLoadProgress();
     }
   };
@@ -1560,15 +1862,15 @@ async function loadModel() {
     appendModeCard();
     inputEl.disabled = false;
     sendBtn.disabled = false;
-    inputEl.focus();
+    if (!IS_MOBILE) inputEl.focus();
     const foot = document.querySelector('.foot-note');
     if (cloudEnabled()) {
       setStatus('云端 AI · 在线', 'ready');
-      if (foot) foot.textContent = '☁️ 云端 AI 模式：问题由你配置的 AI 服务商回答（对话会发送给它），API Key 只存在本机 · 超时自动秒回';
+      if (foot) foot.textContent = '☁️ 云端 AI 模式：问题由你配置的 AI 服务商回答（对话会发送给它），API Key 只存在本机 · 失败自动用内置智能回复';
     } else {
       setStatus('极速模式 · 秒回', 'ready');
       // 极速模式不下载模型，底部说明也换成对应的，避免误会
-      if (foot) foot.textContent = '⚡ 手机极速模式：不下载大模型，内置安慰话术 + 字典词库秒回 · 对话不会上传到任何服务器';
+      if (foot) foot.textContent = '⚡ 手机极速模式：不下载大模型，内置高情商接话 + 字典词库秒回 · 对话不会上传到任何服务器';
     }
     return;
   }
@@ -1628,7 +1930,6 @@ async function loadModel() {
             loadProgress.phase = 'download';
             loadProgress.resumeFrom = info.weightBytes > 0 ? info.weightBytes : 0;
             loadProgress.weightLoaded = info.weightBytes > 0 ? info.weightBytes : 0;
-            loadProgress.readPct = 0;
           }
           renderLoadProgress();
           if (hasOPFS) {
@@ -1638,6 +1939,7 @@ async function loadModel() {
             if (!okCache) throw new Error('浏览器不支持保存本地模型');
             onWeightProgress(MODEL_WEIGHT_BYTES, MODEL_WEIGHT_BYTES, { fromCache: true });
           }
+          if (loadProgress) { loadProgress.downloaded = true; loadProgress.weightLoaded = MODEL_WEIGHT_BYTES; }
           weightPrecached = true;
         }
         // ② 分词器/配置等小文件 + 初始化交给 transformers.js；大权重直接命中本机，不再下载也不再拷贝缓存
@@ -1667,9 +1969,9 @@ async function loadModel() {
     appendModeCard();
     inputEl.disabled = false;
     sendBtn.disabled = false;
-    inputEl.focus();
+    if (!IS_MOBILE) inputEl.focus();
     const cachedNow = fromCache && loadedHost === info.host;
-    setStatus(cachedNow ? '本地模型已就绪 · 已保存在本机（无需重新下载）' : '本地模型已就绪 · 已保存到本机', 'ready');
+    setStatus(IS_MOBILE ? '本地模型已就绪' : (cachedNow ? '本地模型已就绪 · 已保存在本机（无需重新下载）' : '本地模型已就绪 · 已保存到本机'), 'ready');
   } catch (e) {
     console.error(e);
     stopLoadTicker();
@@ -1782,11 +2084,12 @@ async function generateReply(userText, options) {
   }
   const ids = await generator.model.generate({
     ...inputs,
-    // 手机端限 64 个 token（约 2～3 句），电脑浏览器 90 个；答完就停，不用硬等满
-    max_new_tokens: opt.maxNewTokens || (IS_MOBILE ? 64 : 90),
+    // 手机端限制更短（30 个 token，约 1～2 句），配合“简短回答”提示，模型更容易提前停，明显减少等待和卡顿；
+    // 电脑浏览器 60 个 token。答完就停，不用硬等满。
+    max_new_tokens: opt.maxNewTokens || (IS_MOBILE ? 30 : 60),
     do_sample: true,
-    temperature: opt.temperature ?? 0.6,
-    top_p: 0.95,
+    temperature: opt.temperature ?? (IS_MOBILE ? 0.55 : 0.6),
+    top_p: IS_MOBILE ? 0.9 : 0.95,
     top_k: 20,
     ...(streamer ? { streamer } : {}),
   });
@@ -1817,7 +2120,7 @@ async function handleSend() {
 
   let out = '';
 
-  // 逐字显示
+  // 逐字显示（极速回复也保持轻快，不让“秒回”变成慢慢蹦字）
   const speak = async (txt) => {
     bubble.classList.remove('typing');
     bubble.textContent = '';
@@ -1825,7 +2128,7 @@ async function handleSend() {
     for (let i = 0; i < out.length; i += 2) {
       bubble.textContent = out.slice(0, i + 2);
       scrollToBottom();
-      await new Promise((r) => setTimeout(r, 22));
+      await new Promise((r) => setTimeout(r, 14));
     }
     bubble.textContent = out;
   };
@@ -1855,49 +2158,66 @@ async function handleSend() {
       // 云端 AI 模式（手机 / 电脑均可）：流式秒回，任何问题都能答；超时/失败立刻用内置话术兜底
       out = await cloudSpeakReply(text, bubble, speak);
     } else if (IS_MOBILE && !generator) {
-      // 手机极速模式：不经过大模型，用内置接话直接秒回
-      await speak(lightReply(text));
+      // 手机极速模式：不经过大模型，用内置高情商接话直接秒回（不再把“你在干嘛”答成通用安慰）
+      await speak(smartFallbackReply(text));
     } else {
       const bare = (x) => (x || '').replace(/[\s，。！？,.!?~…、；;：:"'「」“”()（）]/g, '');
       const prevBot = [...history].reverse().find((m) => m.role === 'assistant');
       const prevText = prevBot ? prevBot.content : '';
-      // 先让“晚风正在想怎么回你…”这一帧画出来，再开始算，避免一点发送界面就像卡死
-      await new Promise((r) => { let done = false; const fin = () => { if (!done) { done = true; r(); } }; requestAnimationFrame(fin); setTimeout(fin, 60); });
-      // 边生成边显示，手机端也能看到回复一个字一个字出来
-      let rawStream = '';
-      let previewing = false;
-      const onToken = (piece) => {
-        rawStream += piece;
-        let shown = rawStream.replace(/<think>[\s\S]*?<\/think>/g, '').replace(/<think>[\s\S]*/g, '');
-        if (!previewing) {
-          if (!shown.trim()) return;
-          previewing = true;
-          bubble.classList.remove('typing');
-          bubble.textContent = '';
-        }
-        bubble.textContent = shown;
-        scrollToBottom();
-      };
-      const reply = await generateReply(text, { onToken });
-      bubble.classList.remove('typing');
-      const clean = sanitizeReply(reply);
-      const echoed = !!(bare(clean) && (bare(text).includes(bare(clean)) || bare(clean).includes(bare(text))));
-      const repeat = !!(clean && prevText && bigramSim(clean, prevText) > 0.78);
-      const ok = clean && !isDegenerate(clean) && !echoed && !repeat;
-      if (ok) {
-        // 流式已经显示过，直接定格成最终文本，不再二次逐字重播；文字太长就截到 3 句
-        out = clean;
-        bubble.textContent = clean;
-        scrollToBottom();
+      // 明显的日常聊天（“你在干嘛 / 吃了吗 / 讲个笑话”）先用内置快速接话，不用让手机本地模型慢慢算
+      const casual = casualReply(text);
+      if (casual) {
+        await speak(casual);
       } else {
-        // 不重复生成第二次（避免等待直接翻倍），直接换内置兜底话术
-        await speak(fallbackReply(text));
+        // 先让“晚风正在想怎么回你…”这一帧画出来，再开始算，避免一点发送界面就像卡死
+        await new Promise((r) => { let done = false; const fin = () => { if (!done) { done = true; r(); } }; requestAnimationFrame(fin); setTimeout(fin, 60); });
+        // 边生成边显示：手机端按帧节流刷新 DOM，避免每个 token 都重排/滚动导致明显卡顿
+        let rawStream = '';
+        let previewing = false;
+        let paintTimer = 0;
+        let lastPaintAt = 0;
+        const paintStream = () => {
+          paintTimer = 0;
+          const shown = rawStream.replace(/<think>[\s\S]*?<\/think>/g, '').replace(/<think>[\s\S]*/g, '');
+          if (!shown.trim()) return;
+          if (!previewing) {
+            previewing = true;
+            bubble.classList.remove('typing');
+            bubble.textContent = '';
+          }
+          bubble.textContent = shown;
+          scrollToBottom();
+          lastPaintAt = performance.now();
+        };
+        const onToken = (piece) => {
+          rawStream += piece;
+          if (paintTimer) return;
+          const wait = 75 - (performance.now() - lastPaintAt);
+          if (wait <= 0) paintStream();
+          else paintTimer = setTimeout(paintStream, wait);
+        };
+        const reply = await generateReply(text, { onToken });
+        if (paintTimer) { clearTimeout(paintTimer); paintTimer = 0; }
+        bubble.classList.remove('typing');
+        const clean = sanitizeReply(reply);
+        const echoed = !!(bare(clean) && (bare(text).includes(bare(clean)) || bare(clean).includes(bare(text))));
+        const repeat = !!(clean && prevText && bigramSim(clean, prevText) > 0.78);
+        const ok = clean && !isDegenerate(clean) && !echoed && !repeat;
+        if (ok) {
+          // 流式已经显示过，直接定格成最终文本，不再二次逐字重播；文字太长就截到 3 句
+          out = clean;
+          bubble.textContent = clean;
+          scrollToBottom();
+        } else {
+          // 不重复生成第二次（避免等待直接翻倍），直接换内置高情商兜底
+          await speak(smartFallbackReply(text));
+        }
       }
     }
   } catch (e) {
     console.error(e);
     bubble.classList.remove('typing');
-    out = fallbackReply(text);
+    out = smartFallbackReply(text);
     bubble.textContent = out;
   }
 
@@ -1915,8 +2235,7 @@ async function handleSend() {
   busy = false;
   inputEl.disabled = false;
   sendBtn.disabled = false;
-  inputEl.focus();
-  scrollToBottom();
+  finishTurnInput();
 }
 
 // ------------------------------ 输入框 ------------------------------

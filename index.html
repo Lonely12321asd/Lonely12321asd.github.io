@@ -13,7 +13,7 @@
   <meta name="apple-mobile-web-app-title" content="晚风" />
   <link rel="icon" href="./favicon.ico" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
-  <link rel="stylesheet" href="./style.css?v=30" />
+  <link rel="stylesheet" href="./style.css?v=31" />
   <script>
     // 手机版：注册 Service Worker，让浏览器可以把晚风“安装”到主屏幕（PWA），断网也能打开界面
     if ('serviceWorker' in navigator) {
@@ -33,6 +33,8 @@
       </div>
       <div class="header-actions">
         <button id="install-btn" class="install-btn" hidden>⬇ 安装到桌面</button>
+        <!-- 手机端：把“接入云端 AI / 开启本地模型”等模式切换按钮放到右上角安装包按钮旁边，不占聊天区 -->
+        <div id="mobile-mode-actions" class="mobile-mode-actions" aria-label="切换对话模式"></div>
         <!-- 手机端专用：Android 安装包入口放右上角，不挡聊天视野；电脑端和电脑网页版隐藏 -->
         <a id="android-top-btn" class="android-top-btn" href="./Wanfeng-Android.apk" download aria-label="下载手机版安装包（Android）">📱 手机版安装包</a>
       </div>
@@ -54,6 +56,6 @@
     </footer>
   </div>
 
-  <script type="module" src="./app.js?v=30"></script>
+  <script type="module" src="./app.js?v=31"></script>
 </body>
 </html>
