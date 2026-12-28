@@ -6,7 +6,7 @@
 //   3. 版本更新：只替换界面文件（wanfeng-shell-*），
 //      “transformers-cache”（模型）、wanfeng-libs-*（wasm/transformers 库）、wanfeng-data-*（字典）
 //      都保留，所以更新时不需要重新下载模型和大文件。
-const SHELL = 'wanfeng-shell-v18';
+const SHELL = 'wanfeng-shell-v19';
 const LIBS = 'wanfeng-libs-v1';
 const DATA = 'wanfeng-data-v1';
 
