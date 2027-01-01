@@ -35,9 +35,16 @@ const IS_MOBILE = /Android|iPhone|iPad|iPod|Mobile|HarmonyOS/i.test((typeof navi
 // 避免手机 CPU 慢、内存紧导致每次要等很久甚至卡死；想用本地 AI 模型时可在顶部提示卡里一键开启（会记住选择）。
 // 电脑浏览器始终走完整大模型，不受影响。
 const MOBILE_MODEL_KEY = 'wanfeng_mobile_model';
+const DESKTOP_MODEL_KEY = 'wanfeng_desktop_model';
 function mobileModelEnabled() {
   if (!IS_MOBILE) return true;
   try { return localStorage.getItem(MOBILE_MODEL_KEY) === 'on'; } catch { return false; }
+}
+function desktopModelEnabled() {
+  try { return localStorage.getItem(DESKTOP_MODEL_KEY) !== 'off'; } catch { return true; }
+}
+function localModelOn() {
+  return IS_MOBILE ? mobileModelEnabled() : desktopModelEnabled();
 }
 
 // ------------------------------ 模型下载：多线路 + 断线续传 ------------------------------
@@ -470,7 +477,7 @@ const FALLBACK_RULES = [
     '身体和心都累的时候，哪怕什么都不做也是可以的。今天有没有哪一刻让你稍微松了口气？',
     '累了还要装作没事继续往前走，真的很消耗人。你今天已经很辛苦了，先别对自己要求那么高。',
     '你像一根一直绷着的弦。现在可以松下来一点点，不用急着好起来，也不用马上振作。',
-    '能感觉到你被掏空了。那种连说话都费劲的疲惫，我懂。想沉默一会儿也可以，我陪着你。',
+    '能感觉到你被掏空了。那种连说话都费劲的疲惫，我懂。想沉默一会儿也可以，先歇一歇，我陪着你。',
     '是不是最近一直在硬撑？你也是人，不是机器，累了出来透口气，不丢人。',
     '再坚强的人也需要休息。今晚能早点躺着就早点躺着吧，剩下的事明天再说。',
     '听见你说累，我有点心疼。要不要先放下手里的事，好好歇一会儿？你有资格休息。',
@@ -986,9 +993,15 @@ function ruleReply(text) {
   const raw = String(text || '').trim();
   if (!raw) return null;
   const low = raw.toLowerCase();
-  // 用户问“你会生气吗”“你好烦”是在说晚风自己，不是倾诉自己的情绪，交给闲聊/情绪安抚分支
-  if (/^(你|晚风)/.test(low) && !/(让我|把我|搞得我|使我|看得我|听得我)/.test(low) &&
-      /(生气|难过|伤心|累|烦|孤独|害怕|焦虑|笨|蠢|傻|没用|垃圾|讨厌)/.test(low)) return null;
+  // 用户问“你会生气吗”“最近你好烦”“其实我讨厌你”是在说晚风自己，不是倾诉自己的情绪
+  if (/(让我|把我|搞得我|使我|看得我|听得我)/.test(low) === false) {
+    const ai = '(?:你|晚风)';
+    const lead = '(?:^|[，,。.\\s]|最近|其实|刚刚|刚才|今天|现在|真的|就是|有点|特别)?';
+    const aux = '(?:是不是|会不会|有没有|会不会觉得|最近|其实|真的|今天|刚刚|刚才|现在|有点|特别|好|很|太|这么|那么|总是|老是|也|还|会|觉得|感到)?';
+    const emo = '(?:很|好|太|特别|有点|这么|那么)?(?:生气|难过|伤心|累|烦|孤独|害怕|焦虑|笨|蠢|傻|没用|垃圾|讨厌|烦不烦)';
+    if (new RegExp(lead + ai + aux + emo).test(low)) return null;
+    if (new RegExp('^(?:最近|其实|刚刚|刚才|今天|现在|真的|就是|有点|特别)?我(?:真|好|很|有点|特别)?(?:讨厌你|烦你|不喜欢你)').test(low)) return null;
+  }
   // 轻生表达单独判断，避免“想死你了 / 写完了 / 终于解脱了”被误判
   if (isCrisisMessage(raw)) return pickFreshTalk('rule_crisis', FALLBACK_RULES[0].r);
   // “我不想哭”不是不难受，而是在硬撑
@@ -997,6 +1010,48 @@ function ruleReply(text) {
       '忍着不哭其实更难受，在我这儿不用硬撑着。想哭就哭一会儿，我陪着你。',
       '越告诉自己不能哭，心里那口气越堵。你不用在我面前装坚强，慢慢说，我听着。',
     ]);
+  }
+  // 被批评/被骂的常见变体：“被老师当众批评了”“挨了辅导员一顿说”“被人当面否定”
+  const selfScold = /^我?(去)?(骂|批评|说|指责|凶)了?(他|她|别人|人|你|回去)/.test(low);
+  if (!selfScold && /((?:被|挨|让|给|老师|辅导员|爸妈|父母|家人|领导|老板|同事|同学|室友).{0,10}(?:批评|骂|指责|否定|嫌弃|瞧不起|不认可|当面说|当众说|数落|凶))|(?:被批评|被骂|挨骂|挨批|被当众)/.test(low)) {
+    const pool = (FALLBACK_RULES.find((r) => r.k.includes('被批评')) || {}).r || [];
+    if (pool.length) return pickFreshTalk('rule_criticized_any', pool);
+  }
+  // 自我否定/“我是不是很没用”这类问法，不能机械复述
+  if (/(?:我|自己).{0,4}(?:是不是|是不是真的|真的|好像)?(?:很|好|太|特别)?(?:没用|废物|失败者|失败|差劲|不行|笨|蠢|讨厌自己|多余|让人失望|一无是处)|(?:^|[，,\s])(?:我)?(?:好|很|太|特别)?(?:没用|废物|讨厌自己|一无是处)/.test(low)) {
+    const pool = (FALLBACK_RULES.find((r) => r.k.includes('我好没用')) || {}).r || [];
+    if (pool.length) return pickFreshTalk('rule_selfworth_any', pool);
+  }
+  // “最近很丧/没精神/提不起劲”等低落表达
+  if (/(很丧|好丧|丧死|提不起劲|没精神|没动力|做什么都没意思|心情很差|心情差|心情糟|心情沉重)/.test(low)) {
+    const pool = (FALLBACK_RULES.find((r) => r.k.includes('难过')) || {}).r || [];
+    if (pool.length) return pickFreshTalk('rule_sad_any', pool);
+  }
+  // 求助“怎么办/好纠结”，先接住再问关键点，别直接推到云端
+  if (/^(那|这)?我?(该)?怎么办(啊|呀|呢|才好)?[？?。.!！]*$|不知道(该)?怎么办|我该怎么办|好纠结|不知道(该)?怎么选|怎么选(啊|呀|呢)?[？?]*$/.test(low)) {
+    return pickFreshTalk('rule_howto', [
+      '先别急着马上做决定，越急越容易乱。你最卡住的是哪一步？说给我听，我们一起捋。',
+      '这种时候心里肯定来回拉扯。要不先把几个选项摆出来，我陪你想清楚各自最坏和最好的结果？',
+      '不知道怎么办的时候，先照顾好自己的情绪，再处理事情。你现在最担心的是哪一个后果？',
+    ]);
+  }
+  // 考试没考好、挂科、表白/面试被拒等常见说法的自然变体
+  if (/(表白|喜欢的人|追求|跟TA|跟他|跟她).{0,8}(被拒|拒绝|没同意|没答应|失败)|(被|遭)(他|她|对方|人家)(明确)?拒绝|(面试|应聘|申请|竞选|比赛).{0,6}(被拒|拒绝|没过|失败|刷下来)/.test(low) && !/分手|失恋/.test(low)) {
+    const pool = (FALLBACK_RULES.find((r) => r.k.includes('被拒绝')) || {}).r || [];
+    if (pool.length) return pickFreshTalk('rule_refused_any', pool);
+  }
+  // 和父母/家人吵架：优先接住“吵架”这件事，而不是被后面的“委屈/难受”带偏
+  if (/((?:跟|和|与).{0,4}(?:我妈|我爸|爸妈|父母|家人|家里|老妈|老爸).{0,4}(?:吵|闹|冷战))|((?:我妈|我爸|爸妈|父母|家人|家里).{0,4}(?:骂我|凶我|跟我吵|和我吵|吵起来|吵架))/.test(low)) {
+    return pickFreshTalk('rule_family_fight', [
+      '和家里人吵完，心里往往又气又委屈，还会有点后悔。先别急着逼自己低头，你愿意说说是因为什么吵起来的吗？',
+      '被最亲近的人凶一顿，那些话会在脑子里反复响。你先缓一缓，我在这儿听你把委屈倒出来。',
+      '跟爸妈闹僵的时候，最难受的是明明在乎，却谁都不肯先软下来。你现在的感受是什么？',
+    ]);
+  }
+  // 心里/身体难受的各种说法，避免“我今天被……好难受”落到机械复述
+  if (/(心里|心情).{0,3}(难受|不舒服|不好|低落|很差|沉重)|(^|[，,\s])(我)?(好|很|太|特别|有点)?(难受|心里堵|堵得慌)/.test(low) && !/(发烧|感冒|头疼|头痛|肚子疼|胃疼|生病|咳嗽|拉肚子|嗓子疼|头晕|恶心|想吐)/.test(low)) {
+    const pool = (FALLBACK_RULES.find((r) => r.k.includes('难过')) || {}).r || [];
+    if (pool.length) return pickFreshTalk('rule_sad_any', pool);
   }
   let negOnly = false;
   for (let i = 1; i < FALLBACK_RULES.length; i++) {
@@ -1046,11 +1101,13 @@ function pickFreshTalk(key, list) {
 }
 
 function calcSimpleMath(text) {
-  let s = String(text || '').trim()
-    .replace(/[？?。！!]/g, '')
-    .replace(/(等于|是)?(多少|几)?$/g, '')
+  let raw = String(text || '').trim()
+    .replace(/[？?。！!啊呀呢吧了嘛～~]+$/g, '')
     .replace(/乘以/g, '*').replace(/除以/g, '/').replace(/加/g, '+').replace(/减/g, '-')
-    .replace(/×/g, '*').replace(/÷/g, '/').trim();
+    .replace(/×/g, '*').replace(/÷/g, '/');
+  // 允许“我23*4等于多少 / 今天 12+7 是多少”这类带前后缀的问法：把中间的算式单独拎出来算
+  const m = raw.match(/[\d\s+\-*/().%]*\d[\d\s+\-*/().%]*[+\-*/%][\d\s+\-*/().%]+|[\d\s+\-*/().%]*\d[\d\s+\-*/().%]*/);
+  let s = (m ? m[0] : raw).trim();
   if (!s || s.length > 60 || !/^[\d\s+\-*/().%]+$/.test(s) || !/[+\-*/%]/.test(s)) return null;
   try {
     const v = Function(`"use strict"; return (${s});`)();
@@ -1231,6 +1288,21 @@ function contextReply(text, hist) {
     ]);
   }
 
+  if (/^(你)?(什么意思|你说什么|这话什么意思|你这话什么意思|没听懂|不懂)$/.test(core)) {
+    return ask('ctx_meaning', [
+      '我的意思是，你在我这儿不用一个人扛着，我会认真听你说完。这样讲会不会清楚一点？',
+      '我是说真的在意你的感受，不是走个过场。哪里没说明白，你可以再问我。',
+      '可能我刚才没表达清楚。你想问的是哪一句？我换个说法讲给你听。',
+    ]);
+  }
+  // “我今天去食堂了，你呢？”——先回答自己，再把话接回对方，不机械复读整句
+  if (/(?:，|,)?你呢[？?]?$/.test(raw) && core.length > 2) {
+    return ask('ctx_you_ask', [
+      '我呀，一直在屏幕这头陪你呢。你今天过得怎么样？',
+      '我这边挺好的，刚在认真听你说话。你呢，现在心情怎么样？',
+      '我就在这儿陪着你呀。你刚刚说的那些，还有想补充的吗？',
+    ]);
+  }
   // 9) 单字疑问 / 没听清
   if (/^(？|啊|啊？|嗯？|啥|什么|咋了|怎么了)$/.test(core)) {
     return ask('ctx_pardon', [
@@ -1246,11 +1318,47 @@ function contextReply(text, hist) {
 function casualReply(text, opts) {
   const raw = String(text || '').trim();
   if (!raw) return null;
-  const core = raw.replace(/[\s，。！？,.!?~…、；;：:"'「」“”()（）【】\[\]]/g, '');
+  let core = raw.replace(/[\s，。！？,.!?~…、；;：:"'「」“”()（）【】\[\]]/g, '');
   if (!core) return null;
+  // 去掉口语里常见的前置填充词，避免“最近你会生气吗 / 其实你好烦 / 刚刚我骂了他”因为多了两个字就套错情绪话术
+  core = core.replace(/^(?:(?:其实|最近|刚刚|刚才|今天|现在|就是|那个|嗯|啊|感觉我|感觉|我觉得|我感觉|我真的|我其实|真的|有点|特别|突然觉得|突然|请问|那个我))+/g, '') || core;
   const forLocal = !!(opts && opts.local);
   const ask = (key, arr) => pickFreshTalk(key, arr);
 
+  // 常见大学生活场景：饭菜难吃、新室友磨合、备考静不下心——直接高情商接住，不交给小模型胡接
+  if (/(食堂|饭堂|外卖|饭菜|这顿饭|盒饭).{0,8}(难吃|不好吃|难以下咽|踩雷|没胃口)|(难吃|不好吃).{0,4}(饭|菜|食堂)/.test(core)) {
+    return ask('casual_bad_food', [
+      '吃饭本来是每天少有的放松时刻，结果踩雷真的很扫兴。是味道不对，还是今天本来就没胃口？',
+      '一顿难吃的饭能把好心情都拉低。先别饿着自己，晚点要不要找点喜欢的小零食垫一垫？',
+      '听起来那顿饭真不怎么样。你今天是不是也挺累的，所以吃什么都提不起劲？',
+    ]);
+  }
+  if (/(新来的|新)?(室友|舍友).{0,8}(不太好相处|不好相处|合不来|不熟|尴尬|有隔阂|难相处|不太熟)|(跟|和)(新)?(室友|舍友).{0,5}(不熟|合不来|不太好相处|相处不好)/.test(core)) {
+    return ask('casual_new_roommate', [
+      '刚住到一起，彼此都还在摸索边界，不一定是你的问题。你最不习惯的是哪一点？',
+      '和还不熟的室友相处，客气里带着点尴尬很正常。先不用逼自己马上熟起来，慢慢来就好。',
+      '新室友还没磨合好，确实会让人回宿舍都不太放松。是生活习惯不一样，还是感觉对方有点冷淡？',
+    ]);
+  }
+  if (/(准备考试|复习|备考|看书|学习|作业).{0,10}(静不下心|分心|走神|专注不了|学不进去|坐不住)|(静不下心|分心|走神).{0,8}(考试|复习|学习|看书|作业)/.test(core)) {
+    return ask('casual_cant_focus', [
+      '越想认真看进去，脑子越乱跑，这种状态真的很磨人。先别骂自己，要不把任务切小一点，只学十分钟也算开始。',
+      '静不下心往往不是懒，是心里有事或者太累了。先把最让你分神的那件事说出来，也许能轻一点。',
+      '备考时走神太正常了，别急着逼自己坐一整天。先把手机放远一点，学二十五分钟就歇五分钟，试试看？',
+    ]);
+  }
+  if (/(图书馆|自习室|教室).{0,10}(人多|人好多|人很多|人超多|太多人|没座位|没位置|找不到座位|满了)|找不到(座位|位置).{0,6}(图书馆|自习室|教室)/.test(core)) {
+    return ask('casual_no_seat', [
+      '人多又找不到座位，确实挺让人泄气的。后来找到别的地方了吗，还是干脆回宿舍了？',
+      '背着东西找了一圈没位置，那种疲惫感我懂。先别急，去教室或空一点的地方坐坐也好。',
+    ]);
+  }
+  if (/^(那)?我?(先)?去(教室|图书馆|自习室|上课|写作业|复习|自习)(自习|看书|写作业)?(了|啦|哈)?$/.test(core)) {
+    return ask('casual_go_study', [
+      '好，去教室自习也挺安静的。专心学一会儿，累了就歇一歇，我在这儿等你回来。',
+      '去吧，找个舒服的位置。不用一口气学太久，记得中间起来活动一下。',
+    ]);
+  }
   // “想死你了”是撒娇/想念，不是轻生；“我不想死”则要认真接住
   if (/^(我)?(真的|好)?想死(你|您|他|她|你们)(了|啦|呀|啊|了啦|死了|了呀)?$/.test(core) || /^想死(你|您)了/.test(core)) {
     return ask('miss_so', [
@@ -1586,6 +1694,12 @@ function casualReply(text, opts) {
     ]);
   }
   // 天气闲聊：只接“天气询问/天气好或不好”这类自然说法，不误伤“我心情像天气”
+  if (/^(我)?心情(就)?像天气$/.test(core)) {
+    return ask('mood_weather', [
+      '有时候心情确实会像天气一样说变就变。现在是有点阴，还是快放晴了？',
+      '心情像天气也一样，阴一阵晴一阵都正常。你现在更像哪种天气？',
+    ]);
+  }
   if (/^(今天|今天天气|天气)?(真|好|挺|很|太)?(不错|真好|很好|好热|太热|好冷|太冷|下雨了|下雪了|阴沉沉的|晴朗|暖和)$/.test(core)) {
     if (/下雨|下雪/.test(core)) return ask('weather_rain', ['下雨天路上慢一点，带伞了吗？这种天气最适合窝着聊聊天，你今天出门了吗？', '下雨/下雪天最容易把心情也弄得潮潮的。你现在是在屋里还是外面？记得别淋着。']);
     if (/好热|太热/.test(core)) return ask('weather_hot', ['热的话记得少在太阳下晒，多喝水。你那边今天多少度？', '这么热就别硬往外跑了，吹会儿空调、喝点凉的。你今天有什么安排吗？']);
@@ -1652,11 +1766,24 @@ function lightReply(text, hist) {
   }
   // 普通陈述：用对方刚说的话来接，避免“我听到了”这种万能空话
   const plain = t.replace(/[\s，。！？,.!?~…]+/g, ' ').trim();
-  const say = plain.length > 20 ? plain.slice(0, 20) + '…' : plain;
+  const say = plain.length > 16 ? plain.slice(0, 16) + '…' : plain;
+  if (/(，|,)?你呢[？?]?$/.test(t)) {
+    return pickFreshTalk('light_you_ask', [
+      '我呀，一直在屏幕这头陪你呢。你今天过得怎么样？',
+      '我这边挺好的，刚在听你说话。你呢，现在心情怎么样？',
+    ]);
+  }
+  if (/(不知道做什么好|不知道干嘛|有点无聊|好无聊)/.test(t)) {
+    return pickFreshTalk('light_bored', [
+      '无聊的时候时间过得特别慢。要不我们从今天最想吃的东西聊起？',
+      '那正好，我陪你聊会儿。可以说说今天遇到的一件小事，哪怕很小也算。',
+      '不知道做什么的时候，就先歇一会儿，不用把时间填满。想跟我聊聊吗？',
+    ]);
+  }
   return pickFreshTalk('light_echo', [
-    `嗯，我在听。${say} 这件事，你愿意再多说一点吗？`,
-    `原来是这样。${say}——然后呢？`,
-    `好，我记着呢。关于“${say}”，你当时是怎么想的？`,
+    `嗯，我在听。${say}——后来呢？`,
+    `原来是这样。${say}，然后呢？`,
+    `好，我记着呢。你说${say}的时候，心里是什么感觉？`,
     `听你这么说，我大概明白了。${say}，还有别的想补充吗？`,
     `嗯嗯，${say}。我在认真听，你慢慢说。`,
   ]);
@@ -1808,6 +1935,11 @@ const dotEl = document.getElementById('dot');
 const AVATAR = './icon-192.png';
 
 let generator = null;
+let localWorker = null;
+let localWorkerReady = false;
+let localWorkerDead = false;
+let localWorkerSeq = 0;
+const localWorkerPending = new Map();
 let busy = false;
 let history = [];
 
@@ -1924,7 +2056,7 @@ function renderMobileModeActions() {
 // 模式提示卡（手机端：只显示模式说明，切换按钮在右上角安装包旁边；电脑端：本地模型 / 云端 AI 切换）
 function appendModeCard() {
   const cloud = cloudEnabled();
-  const localOn = mobileModelEnabled();
+  const localOn = localModelOn();
   const row = document.createElement('div');
   row.className = 'mode-card';
   const txt = document.createElement('div');
@@ -1959,14 +2091,31 @@ function appendModeCard() {
     if (cloud) {
       btns.appendChild(mk('修改云端设置', '', openCloudPanel));
       btns.appendChild(mk('🧠 本地模型', 'ghost', () => {
-        pauseCloudKeepCfg();
+        try {
+          pauseCloudKeepCfg();
+          if (!IS_MOBILE) localStorage.setItem(DESKTOP_MODEL_KEY, 'on');
+        } catch { /* 忽略 */ }
+        location.reload();
+      }));
+      btns.appendChild(mk('⚡ 极速模式', 'ghost', () => {
+        try {
+          pauseCloudKeepCfg();
+          if (!IS_MOBILE) localStorage.setItem(DESKTOP_MODEL_KEY, 'off');
+        } catch { /* 忽略 */ }
+        location.reload();
+      }));
+    } else if (localOn) {
+      // 电脑网页版默认本地模型，提供云端 AI 入口和极速模式
+      btns.appendChild(mk('☁️ 接入云端 AI（更推荐）', '', openCloudPanel));
+      btns.appendChild(mk('⚡ 极速模式', 'ghost', () => {
+        try { localStorage.setItem(DESKTOP_MODEL_KEY, 'off'); } catch { /* 忽略 */ }
         location.reload();
       }));
     } else {
-      // 电脑网页版默认本地模型，额外提供云端 AI 入口和「本地模型」按钮
+      // 电脑网页版极速模式：不下载 590MB 模型，秒回；想“什么都能答”可切回本地模型或接入云端
       btns.appendChild(mk('☁️ 接入云端 AI（更推荐）', '', openCloudPanel));
-      btns.appendChild(mk('🧠 本地模型（当前）', 'ghost', () => {
-        pauseCloudKeepCfg();
+      btns.appendChild(mk('🧠 本地模型（约 590MB）', 'ghost', () => {
+        try { localStorage.setItem(DESKTOP_MODEL_KEY, 'on'); } catch { /* 忽略 */ }
         location.reload();
       }));
     }
@@ -2071,6 +2220,8 @@ function openCloudPanel() {
 
 // 云端 AI 流式回复：边收边显示；失败/超时立刻改用内置智能回复，绝不让用户干等
 let cloudAuthFailed = ''; // 本次页面会话里 Key 错误后，后面直接用内置回复，不再每条都白等一次接口
+let cloudRetryAfter = 0; // 连接失败/超时后短暂冷却，期间直接走内置回复，避免每条消息都卡一次
+let cloudWarned = false;
 function showCloudWarn(bubble, msg) {
   try {
     if (!bubble.parentElement) return;
@@ -2083,10 +2234,13 @@ function showCloudWarn(bubble, msg) {
   } catch { /* 忽略 */ }
 }
 async function cloudSpeakReply(text, bubble, speakFn) {
-  if (cloudAuthFailed) {
+  if (cloudAuthFailed || Date.now() < cloudRetryAfter) {
     const fb = smartFallbackReply(text, history);
     await speakFn(fb);
-    showCloudWarn(bubble, cloudAuthFailed);
+    if (!cloudWarned) {
+      showCloudWarn(bubble, cloudAuthFailed || '刚才连接失败，已自动切到内置回复');
+      cloudWarned = true;
+    }
     return fb;
   }
   let raw = '', previewing = false;
@@ -2109,21 +2263,27 @@ async function cloudSpeakReply(text, bubble, speakFn) {
     bubble.classList.remove('typing');
     bubble.textContent = clean;
     scrollToBottom();
+    cloudWarned = false;
+    cloudAuthFailed = '';
+    cloudRetryAfter = 0;
+    setStatus('云端 AI · 在线', 'ok');
     return clean;
   } catch (e) {
     console.warn('cloud reply failed', e);
     bubble.classList.remove('typing');
     bubble.textContent = '';
     const msg = e && e.name === 'AbortError' ? '等待超时' : String((e && e.message) || '连接失败');
-    // Key 错误 / 没权限：本次会话不再反复请求，省得每条消息都先卡一下再兜底
-    if (/API Key|权限/.test(msg)) {
-      cloudAuthFailed = msg;
-      setStatus('云端 AI 异常 · 内置回复中', 'error');
-    }
+    // Key 错误/没权限：本次会话不再请求；连接失败/超时：冷却 45 秒后再试，期间直接用内置回复
+    if (/API Key|权限/.test(msg)) cloudAuthFailed = msg;
+    else cloudRetryAfter = Date.now() + 45000;
+    setStatus('云端 AI 异常 · 内置回复中', 'error');
     // 用和极速模式同一套“有情商”的内置回复兜底，而不是随便丢一句通用安慰
     const fb = smartFallbackReply(text, history);
     await speakFn(fb);
-    showCloudWarn(bubble, msg);
+    if (!cloudWarned) {
+      showCloudWarn(bubble, msg);
+      cloudWarned = true;
+    }
     return fb;
   }
 }
@@ -2376,21 +2536,31 @@ function addLoadEscapeButton(ctrl) {
   wrap.className = 'load-escape';
   const tip = document.createElement('span');
   tip.textContent = IS_MOBILE ? '觉得太慢？' : '不想等？';
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  btn.className = 'mode-btn ghost';
-  btn.textContent = IS_MOBILE ? '先用极速模式（秒回，不下载）' : '☁️ 改用云端 AI';
-  btn.addEventListener('click', () => {
-    try { ctrl.abort(); } catch { /* 忽略 */ }
-    if (IS_MOBILE) {
-      try { localStorage.setItem(MOBILE_MODEL_KEY, 'off'); } catch { /* 忽略 */ }
+  const mkBtn = (label, fn) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'mode-btn ghost';
+    b.textContent = label;
+    b.addEventListener('click', fn);
+    return b;
+  };
+  if (IS_MOBILE) {
+    wrap.appendChild(tip);
+    wrap.appendChild(mkBtn('先用极速模式（秒回，不下载）', () => {
+      try { ctrl.abort(); localStorage.setItem(MOBILE_MODEL_KEY, 'off'); } catch { /* 忽略 */ }
       location.reload();
-    } else {
+    }));
+  } else {
+    // 电脑网页版也允许不等 590MB 模型，直接极速秒回或改用云端 AI
+    wrap.appendChild(mkBtn('⚡ 先用极速模式（秒回，不下载）', () => {
+      try { ctrl.abort(); localStorage.setItem(DESKTOP_MODEL_KEY, 'off'); } catch { /* 忽略 */ }
+      location.reload();
+    }));
+    wrap.appendChild(mkBtn('☁️ 改用云端 AI', () => {
+      try { ctrl.abort(); } catch { /* 忽略 */ }
       openCloudPanel();
-    }
-  });
-  wrap.appendChild(tip);
-  wrap.appendChild(btn);
+    }));
+  }
   loadingCard.appendChild(wrap);
 }
 
@@ -2398,8 +2568,10 @@ async function loadModel() {
   setStatus('正在准备…', '');
   // 云端 AI 已开启（手机/电脑都适用）：直接跳过 600MB 模型的下载和加载，打开就能聊
   // 手机端默认极速模式：同样跳过模型下载和加载
-  if (cloudEnabled() || (IS_MOBILE && !mobileModelEnabled())) {
+  if (cloudEnabled() || !localModelOn()) {
     generator = null;
+    localWorkerReady = false;
+    try { if (localWorker) { localWorker.terminate(); localWorker = null; } } catch { /* 忽略 */ }
     loadingCard.remove();
     addGreeting();
     appendModeCard();
@@ -2413,7 +2585,9 @@ async function loadModel() {
     } else {
       setStatus('极速模式 · 秒回', 'ready');
       // 极速模式不下载模型，底部说明也换成对应的，避免误会
-      if (foot) foot.textContent = '⚡ 手机极速模式：不下载大模型，内置高情商接话 + 字典词库秒回 · 对话不会上传到任何服务器';
+      if (foot) foot.textContent = IS_MOBILE
+        ? '⚡ 手机极速模式：不下载大模型，内置高情商接话 + 字典词库秒回 · 对话不会上传到任何服务器'
+        : '⚡ 极速模式：不下载大模型，内置高情商接话 + 字典词库秒回 · 对话不会上传到任何服务器；想“什么都能答”可接云端 AI 或切回本地模型';
     }
     return;
   }
@@ -2486,12 +2660,20 @@ async function loadModel() {
           weightPrecached = true;
         }
         // ② 分词器/配置等小文件 + 初始化交给 transformers.js；大权重直接命中本机，不再下载也不再拷贝缓存
+        // v40：优先放到独立 Worker 线程加载和推理（主线程不卡死，超时可终止并用极速兜底）
         setProgressPhase('read');
-        generator = await pipeline('text-generation', MODEL_ID, {
-          dtype: 'q8',
-          device: 'wasm',
-          progress_callback: setupProgress(useCache, weightPrecached),
-        });
+        try {
+          await initLocalWorker(host);
+          generator = null;
+        } catch (we) {
+          console.warn('local worker 不可用，尝试主线程加载：', we);
+          if (IS_MOBILE) throw new Error('当前浏览器内核不支持后台推理线程，请换新版 Chrome/Edge，或直接用极速模式/云端 AI');
+          generator = await pipeline('text-generation', MODEL_ID, {
+            dtype: 'q8',
+            device: 'wasm',
+            progress_callback: setupProgress(useCache, weightPrecached),
+          });
+        }
         loadedHost = host;
         break;
       } catch (e) {
@@ -2501,7 +2683,7 @@ async function loadModel() {
         if (loadAbort.signal.aborted) break;
       }
     }
-    if (!generator) throw lastErr || new Error('模型加载失败');
+    if (!localWorkerReady && !generator) throw lastErr || new Error('模型加载失败');
     try { localStorage.setItem(MODEL_HOST_KEY, loadedHost); } catch { /* 忽略 */ }
     setProgressPhase('done');
     stopLoadTicker();
@@ -2524,7 +2706,8 @@ async function loadModel() {
     if (bar) bar.parentElement.style.display = 'none';
     const triedText = tried.length ? `已尝试线路：${[...new Set(tried)].map(hostLabel).join('、')}。` : '';
     if (msg) {
-      msg.innerHTML = `没能把模型加载下来：${String(e && e.message ? e.message : e).replace(/</g, '&lt;')}<br>` +
+      const rawMsg = String(e && e.message ? e.message : e).replace(/</g, '&lt;');
+      msg.innerHTML = `没能把模型加载下来：${rawMsg}<br>` +
         `${triedText}常见原因：网络暂时断开，或手机剩余存储空间不足（模型至少需要约 1GB 可用空间）。已下载的部分会保存在本机，点下面「重新加载」会从断点接着下。<br>` +
         `如果一直失败，可以换 Chrome / Edge 浏览器，或连 WiFi 后再点重新加载；也可以直接用极速模式或云端 AI。`;
     }
@@ -2606,10 +2789,121 @@ function bigramSim(a, b) {
   return inter / Math.min(sa.size, sb.size);
 }
 
+function failLocalWorker(err) {
+  localWorkerReady = false;
+  localWorkerDead = true;
+  for (const [, p] of localWorkerPending) {
+    try { clearTimeout(p.timer); } catch { /* 忽略 */ }
+    try { p.reject(err || new Error('local-worker-failed')); } catch { /* 忽略 */ }
+  }
+  localWorkerPending.clear();
+  try { localWorker && localWorker.terminate(); } catch { /* 忽略 */ }
+  localWorker = null;
+}
+
+function initLocalWorker(host) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    try {
+      if (localWorker) { try { localWorker.terminate(); } catch { /* 忽略 */ } }
+      localWorker = new Worker('./local-worker.js', { type: 'module' });
+    } catch (e) { reject(e); return; }
+    const worker = localWorker;
+    let timer = 0;
+    // 注意：message/error 监听要一直保留到 Worker 生命周期结束，后面每次生成都靠它接 token/done
+    const cleanup = () => { clearTimeout(timer); };
+    const onMsg = (ev) => {
+      const d = ev.data || {};
+      if (d.type === 'ready') {
+        if (settled) return;
+        settled = true; cleanup();
+        localWorkerReady = true; localWorkerDead = false;
+        resolve();
+      } else if (d.type === 'token') {
+        const p = localWorkerPending.get(d.id);
+        if (p) { try { p.onToken && p.onToken(d.text || ''); } catch { /* 忽略 */ } }
+      } else if (d.type === 'done') {
+        const p = localWorkerPending.get(d.id);
+        if (p) {
+          localWorkerPending.delete(d.id);
+          try { clearTimeout(p.timer); } catch { /* 忽略 */ }
+          try { p.resolve(String(d.text || '')); } catch { /* 忽略 */ }
+        }
+      } else if (d.type === 'error') {
+        const err = new Error(d.message || 'local-worker-error');
+        if (d.id && localWorkerPending.has(d.id)) {
+          const p = localWorkerPending.get(d.id);
+          localWorkerPending.delete(d.id);
+          try { clearTimeout(p.timer); } catch { /* 忽略 */ }
+          try { p.reject(err); } catch { /* 忽略 */ }
+        } else if (!settled) {
+          settled = true; cleanup();
+          failLocalWorker(err);
+          reject(err);
+        }
+      }
+    };
+    const onErr = (ev) => {
+      const err = new Error((ev && ev.message) || '推理线程异常');
+      if (!settled) {
+        settled = true; cleanup();
+        failLocalWorker(err);
+        reject(err);
+      } else {
+        failLocalWorker(err);
+      }
+    };
+    worker.addEventListener('message', onMsg);
+    worker.addEventListener('error', onErr);
+    timer = setTimeout(() => {
+      if (settled) return;
+      settled = true; cleanup();
+      const err = new Error('本地推理线程启动超时');
+      failLocalWorker(err);
+      reject(err);
+    }, IS_MOBILE ? 90000 : 120000);
+    worker.postMessage({ type: 'init', host });
+  });
+}
+
+function localWorkerGenerate(messages, opt) {
+  return new Promise((resolve, reject) => {
+    if (!localWorker || !localWorkerReady || localWorkerDead) { reject(new Error('local-worker-not-ready')); return; }
+    const id = ++localWorkerSeq;
+    // 手机 12 秒还没生成完就止损：终止 Worker、改用极速兜底，绝不让界面卡半天
+    const timeoutMs = opt.timeoutMs || (IS_MOBILE ? 12000 : 45000);
+    const timer = setTimeout(() => {
+      if (!localWorkerPending.has(id)) return;
+      const err = new Error('本地模型响应超时');
+      err.code = 'LOCAL_TIMEOUT';
+      localWorkerPending.delete(id);
+      failLocalWorker(err);
+      reject(err);
+    }, timeoutMs);
+    localWorkerPending.set(id, { resolve, reject, onToken: opt.onToken, timer });
+    try {
+      localWorker.postMessage({
+        type: 'generate', id, messages,
+        stream: typeof opt.onToken === 'function',
+        maxNewTokens: opt.maxNewTokens || (IS_MOBILE ? 24 : 56),
+        temperature: opt.temperature ?? (IS_MOBILE ? 0.55 : 0.6),
+        topP: IS_MOBILE ? 0.9 : 0.95,
+      });
+    } catch (e) {
+      localWorkerPending.delete(id);
+      clearTimeout(timer);
+      reject(e);
+    }
+  });
+}
+
 async function generateReply(userText, options) {
   const messages = buildMessages(history, userText);
-  if (!generator) return fallbackReply(userText);
   const opt = options || {};
+  if (localWorkerReady && !localWorkerDead && localWorker) {
+    return await localWorkerGenerate(messages, opt);
+  }
+  if (!generator) return smartFallbackReply(userText, history);
   // 自己套对话模板 + 调用 model.generate，只解码“新生成”的那部分 token
   const tk = generator.tokenizer;
   const prompt = tk.apply_chat_template(messages, { tokenize: false, add_generation_prompt: true, enable_thinking: false });
@@ -2683,8 +2977,9 @@ async function handleSend() {
     const nameAns = direct ? null : nameAnalysisReply(text);
     const dictAns = (direct || nameAns) ? null : await dictLookupReply(text);
     const follow = (direct || nameAns || dictAns) ? null : followupReply(text, history);
-    const ruleHit = (direct || nameAns || dictAns || follow) ? null : ruleReply(text);
-    const small = (direct || nameAns || dictAns || follow || ruleHit) ? null : smallTalkReply(text);
+    const ctxAns = (direct || nameAns || dictAns || follow) ? null : contextReply(text, history);
+    const ruleHit = (direct || nameAns || dictAns || follow || ctxAns) ? null : ruleReply(text);
+    const small = (direct || nameAns || dictAns || follow || ctxAns || ruleHit) ? null : smallTalkReply(text);
     if (direct) {
       await speak(direct);
     } else if (nameAns) {
@@ -2693,6 +2988,8 @@ async function handleSend() {
       await speak(dictAns);
     } else if (follow) {
       await speak(follow);
+    } else if (ctxAns) {
+      await speak(ctxAns);
     } else if (ruleHit) {
       await speak(ruleHit);
     } else if (small) {
@@ -2700,8 +2997,8 @@ async function handleSend() {
     } else if (cloudEnabled()) {
       // 云端 AI 模式（手机 / 电脑均可）：流式秒回，任何问题都能答；超时/失败立刻用内置话术兜底
       out = await cloudSpeakReply(text, bubble, speak);
-    } else if (IS_MOBILE && !generator) {
-      // 手机极速模式：不经过大模型，用内置高情商接话直接秒回（不再把“你在干嘛”答成通用安慰）
+    } else if (IS_MOBILE ? !localWorkerReady : (!localWorkerReady && !generator)) {
+      // 手机极速模式，或本地模型已暂停/超时：不经过大模型，用内置高情商接话直接秒回
       await speak(smartFallbackReply(text, history));
     } else {
       const bare = (x) => (x || '').replace(/[\s，。！？,.!?~…、；;：:"'「」“”()（）]/g, '');
@@ -2762,6 +3059,11 @@ async function handleSend() {
     bubble.classList.remove('typing');
     out = smartFallbackReply(text, history);
     bubble.textContent = out;
+    if (e && e.code === 'LOCAL_TIMEOUT') {
+      setStatus(IS_MOBILE ? '本地模型超时 · 已切极速秒回' : '本地模型超时 · 已用极速兜底', '');
+      const foot = document.querySelector('.foot-note');
+      if (foot) foot.textContent = '⚡ 本地模型这次响应太慢，已自动改用极速回复，不用干等；想再用本地模型可刷新页面重试，或先用极速模式/云端 AI';
+    }
   }
 
   bubble.classList.remove('typing');
