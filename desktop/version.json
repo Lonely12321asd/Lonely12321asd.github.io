@@ -1,0 +1,9 @@
+{
+  "version": "3.0.4",
+  "date": "2027-01-01",
+  "files": {
+    "app.py": "0ff2639aec30cd99b2871aad761a006a44e1e6ed9d854aec9bf17f3e87427350",
+    "bot_engine.py": "6ea7d6bbbad0c5a9f2ce5431b6d9f611a6fc3c2cb81bc2d3f34620c9b29f540d"
+  },
+  "notes": "第三轮高情商与云端异常兜底；修复重复请求与多种自然表达；软件内更新无需重装"
+}

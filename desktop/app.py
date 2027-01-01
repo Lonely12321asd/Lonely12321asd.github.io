@@ -9,15 +9,26 @@ from __future__ import annotations
 import json
 import os
 import queue
+import shutil
+import subprocess
+import sys
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
 from datetime import datetime
 import tkinter as tk
-from tkinter import font as tkfont
+from tkinter import font as tkfont, messagebox
 
-from bot_engine import SYSTEM_PROMPT, ComfortBot
+from bot_engine import SYSTEM_PROMPT, ComfortBot, smart_fallback_reply
+
+APP_VERSION = "3.0.4"
+UPDATE_BASE = os.environ.get(
+    "WANFENG_UPDATE_BASE",
+    "https://raw.githubusercontent.com/Lonely12321asd/Lonely12321asd.github.io/main/desktop",
+).rstrip("/")
+UPDATE_FILES = ["app.py", "bot_engine.py", "version.json"]
 
 # ----------------------------- 配色（柔和的暖色调） -----------------------------
 BG = "#F6F1EA"          # 窗口背景：奶油米色
@@ -96,9 +107,12 @@ class ComfortApp:
         self._cur_label: tk.Label | None = None
         self._cur_row: tk.Frame | None = None
         self.cloud_cfg: dict | None = load_cloud_cfg()
+        self._cloud_auth_failed = False
+        self._cloud_retry_after = 0.0
         self._bot_ready = False
         self._load_started = time.monotonic()
         self._bot_status = "正在加载本地模型…（首次约需半分钟，请稍候）"
+        self._updating = False
 
         self._build_fonts()
         self._build_ui()
@@ -108,6 +122,8 @@ class ComfortApp:
         self._append_bubble(GREETING, "bot")
         self.root.after(50, self._poll_queue)
         self.root.after(500, self._tick_loading)
+        # 启动后自动在软件内检查更新：有新版直接下载替换并重启，不用重新安装
+        self.root.after(1800, lambda: self._check_update_async(manual=False))
 
     # ------------------------------------------------------------ 字体
     def _build_fonts(self) -> None:
@@ -147,6 +163,12 @@ class ComfortApp:
             bd=0, padx=10, pady=4, cursor="hand2", relief="flat",
         )
         self.cloud_btn.pack(side="left")
+        self.update_btn = tk.Button(
+            top_btns, text="🔄 更新", command=lambda: self._check_update_async(manual=True), font=self.f_sub,
+            bg="#FBF8F3", fg="#6E6458", activebackground="#EFE6DA", activeforeground="#6E6458",
+            bd=0, padx=8, pady=4, cursor="hand2", relief="flat",
+        )
+        self.update_btn.pack(side="left", padx=(6, 0))
         self._refresh_status()
 
         # 输入区（先 pack 到底部，保证永远可见）
@@ -202,8 +224,12 @@ class ComfortApp:
         """按当前模式刷新顶栏状态与右上角按钮文字。"""
         if self.cloud_cfg:
             model = self.cloud_cfg.get("model", "")
-            self._set_status(f"☁️ 云端 AI 已开启 · {model}（失败自动切本地）")
-            self.cloud_btn.config(text="☁️ 云端AI · 已开")
+            if self._cloud_auth_failed:
+                self._set_status("☁️ 云端 AI 异常（API Key 不对）· 已自动用本地/极速回复")
+                self.cloud_btn.config(text="☁️ 云端AI · 异常")
+            else:
+                self._set_status(f"☁️ 云端 AI 已开启 · {model}（失败自动切本地）")
+                self.cloud_btn.config(text="☁️ 云端AI · 已开")
             self.local_btn.config(text="🧠 本地模型")
         else:
             self._set_status(self._bot_status)
@@ -218,10 +244,8 @@ class ComfortApp:
             except Exception:
                 pass
             self.cloud_cfg = None
-            self._refresh_status()
-        else:
-            # 已经是本地模式时，只是刷新一下状态显示
-            self._refresh_status()
+        self._cloud_auth_failed = False
+        self._refresh_status()
 
     # ------------------------------------------------------------ 云端 AI 设置
     def _open_cloud_dialog(self) -> None:
@@ -335,6 +359,8 @@ class ComfortApp:
             except Exception as exc:
                 err.config(text=f"保存失败：{exc}"); return
             self.cloud_cfg = cfg
+            self._cloud_auth_failed = False
+            self._cloud_retry_after = 0.0
             self._refresh_status()
             win.destroy()
 
@@ -344,6 +370,8 @@ class ComfortApp:
             except Exception:
                 pass
             self.cloud_cfg = None
+            self._cloud_auth_failed = False
+            self._cloud_retry_after = 0.0
             self._refresh_status()
             win.destroy()
 
@@ -351,6 +379,96 @@ class ComfortApp:
         if self.cloud_cfg:
             tk.Button(btns, text="关闭云端（切回本地）", command=do_off, font=self.f_sub, bg="#EFE6DA", fg=TEXT_MAIN, activebackground="#E3D6C6", bd=0, padx=10, pady=6, cursor="hand2", relief="flat").pack(side="left", padx=(8, 0))
         tk.Button(btns, text="取消", command=win.destroy, font=self.f_sub, bg="#EFE6DA", fg=TEXT_MAIN, activebackground="#E3D6C6", bd=0, padx=12, pady=6, cursor="hand2", relief="flat").pack(side="right")
+
+    # ------------------------------------------------------------ 软件内更新（不用重新安装）
+    @staticmethod
+    def _ver_tuple(v: str) -> tuple:
+        nums = []
+        for part in str(v or "0").strip().lstrip("vV").split("."):
+            try:
+                nums.append(int("".join(ch for ch in part if ch.isdigit()) or 0))
+            except Exception:
+                nums.append(0)
+        return tuple(nums)
+
+    @staticmethod
+    def _http_get(url: str, timeout: int = 8) -> bytes:
+        req = urllib.request.Request(url, headers={"User-Agent": "WanfengDesktop/1.0", "Cache-Control": "no-cache"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.read()
+
+    def _check_update_async(self, manual: bool = False) -> None:
+        if self._updating:
+            if manual:
+                messagebox.showinfo("晚风更新", "正在检查或下载更新，请稍等一下。")
+            return
+        threading.Thread(target=self._do_check_update, args=(manual,), daemon=True).start()
+
+    def _do_check_update(self, manual: bool = False) -> None:
+        try:
+            import hashlib
+            self.q.put(("update_status", "正在检查更新…"))
+            ver_raw = self._http_get(f"{UPDATE_BASE}/version.json?t={int(time.time())}", timeout=6)
+            vinfo = json.loads(ver_raw.decode("utf-8", "replace"))
+            remote_ver = str(vinfo.get("version") or "").strip()
+            if not remote_ver:
+                raise RuntimeError("更新清单缺少版本号")
+            if self._ver_tuple(remote_ver) <= self._ver_tuple(APP_VERSION):
+                self.q.put(("update_status", f"已是最新版本 v{APP_VERSION} · 本地/云端/极速三模式已就绪"))
+                if manual:
+                    self.q.put(("update_info", f"当前已是最新版本 v{APP_VERSION}，不需要重新安装。"))
+                return
+            if not manual and (self.history or self.thinking):
+                self.q.put(("update_status", f"发现新版本 v{remote_ver}，点右上角「🔄 更新」即可软件内更新"))
+                return
+            files = vinfo.get("files") or {}
+            self.q.put(("update_status", f"发现新版本 v{remote_ver}，正在软件内下载更新…"))
+            self._updating = True
+            here = os.path.dirname(os.path.abspath(__file__))
+            tmpdir = tempfile.mkdtemp(prefix="wanfeng_update_")
+            downloaded: dict[str, str] = {}
+            try:
+                for name in ("app.py", "bot_engine.py"):
+                    data = self._http_get(f"{UPDATE_BASE}/{name}?t={int(time.time())}", timeout=15)
+                    expect = str(files.get(name) or "").lower()
+                    got = hashlib.sha256(data).hexdigest().lower()
+                    if expect and expect != got:
+                        raise RuntimeError(f"{name} 校验不一致，已取消更新")
+                    if name == "app.py" and b"APP_VERSION" not in data:
+                        raise RuntimeError("下载的 app.py 不完整，已取消更新")
+                    if name == "bot_engine.py" and b"def smart_fallback_reply" not in data:
+                        raise RuntimeError("下载的 bot_engine.py 不完整，已取消更新")
+                    path = os.path.join(tmpdir, name)
+                    with open(path, "wb") as f:
+                        f.write(data)
+                    downloaded[name] = path
+                for name, src in downloaded.items():
+                    dst = os.path.join(here, name)
+                    try:
+                        os.replace(src, dst)
+                    except PermissionError:
+                        shutil.copyfile(src, dst)
+                self.q.put(("update_done", (remote_ver, manual)))
+            finally:
+                try:
+                    shutil.rmtree(tmpdir, ignore_errors=True)
+                except Exception:
+                    pass
+        except Exception as exc:
+            self._updating = False
+            self.q.put(("update_error", (str(exc), manual)))
+
+    def _restart_after_update(self, ver: str) -> None:
+        try:
+            here = os.path.dirname(os.path.abspath(__file__))
+            subprocess.Popen([sys.executable, os.path.join(here, "app.py")], cwd=here, close_fds=True)
+        except Exception as exc:
+            messagebox.showerror("晚风更新", f"更新已下载，但自动重启失败：{exc}\n请手动重新打开晚风。")
+            return
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
 
     # ------------------------------------------------------------ 气泡
     def _append_bubble(self, text: str, who: str) -> tk.Label:
@@ -386,16 +504,13 @@ class ComfortApp:
         text = self.entry.get("1.0", "end").strip()
         if not text:
             return
-        if not self.cloud_cfg and self.bot is None:
-            self._set_status("模型还在加载，稍等一下再发～")
-            return
         self.entry.delete("1.0", "end")
         self._append_bubble(text, "user")
         self.history.append(("user", text))
         self.thinking = True
         self._cur_label = self._append_bubble("晚风正在想怎么回你…", "bot")
         self._refresh_status()
-        target = self._cloud_generate if self.cloud_cfg else self._generate
+        target = self._generate if (not self.cloud_cfg or self._cloud_auth_failed or time.time() < getattr(self, "_cloud_retry_after", 0.0)) else self._cloud_generate
         threading.Thread(target=target, args=(text,), daemon=True).start()
 
     # ------------------------------------------------------------ 后台加载/生成
@@ -504,6 +619,13 @@ class ComfortApp:
         except urllib.error.URLError as exc:
             raise RuntimeError(f"网络连接失败（{getattr(exc, 'reason', exc)}）") from exc
 
+    def _fallback_reply_text(self, user_text: str) -> str:
+        """云端/模型都不可用时的统一高情商兜底，保证不会已读乱回。"""
+        try:
+            return smart_fallback_reply(user_text, self.history[:-1])
+        except Exception:
+            return "我在呢，你愿意再多说一点吗？我会认真听。"
+
     def _cloud_generate(self, user_text: str) -> None:
         collected: list[str] = []
         try:
@@ -513,31 +635,48 @@ class ComfortApp:
             full = "".join(collected).strip()
             if not full:
                 raise RuntimeError("云端返回为空")
+            self._cloud_auth_failed = False
+            self._cloud_retry_after = 0.0
             self.history.append(("assistant", full))
             self.q.put(("done", full))
         except Exception as exc:
             msg = str(exc) or "连接失败"
-            if self.bot is not None:
-                self.q.put(("status", f"云端 AI 暂时不可用（{msg}），本次已切回本地模型"))
-                self._generate(user_text)
+            if "API Key 不对" in msg or "没有权限" in msg:
+                self._cloud_auth_failed = True
+                self.q.put(("status", "云端 AI 异常（API Key 不对），已自动用本地/极速回复；点右上角「☁️ 云端AI」检查 Key"))
             else:
-                self.q.put(("status", f"云端 AI 暂时不可用（{msg}）"))
-                fb = "我这边云端暂时没连上，但我还在呢。你可以再发一次试试，或者点右上角「☁️ 云端AI」检查一下设置。"
+                # 网络/超时/服务异常：45 秒内直接用本地/极速回复，避免每条消息都先白等一次失败
+                self._cloud_retry_after = time.time() + 45
+                self.q.put(("status", f"云端 AI 暂时不可用（{msg}），已自动切回本地/极速回复（45 秒内不再反复请求）"))
+            if self.bot is not None:
+                self._generate(user_text, note_auth=(self._cloud_auth_failed and msg))
+            else:
+                fb = self._fallback_reply_text(user_text)
                 self.history.append(("assistant", fb))
                 self.q.put(("done", fb))
 
-    def _generate(self, user_text: str) -> None:
+    def _generate(self, user_text: str, note_auth: bool = False) -> None:
         bot = self.bot
+        if bot is None:
+            fb = self._fallback_reply_text(user_text)
+            self.history.append(("assistant", fb))
+            self.q.put(("done", fb))
+            return
         collected: list[str] = []
         try:
             for piece in bot.stream_reply(self.history[:-1], user_text):
                 collected.append(piece)
                 self.q.put(("chunk", "".join(collected)))
-            full = "".join(collected).strip() or "我在这儿，慢慢说，我在听。"
+            full = "".join(collected).strip()
+            if not full:
+                full = self._fallback_reply_text(user_text)
             self.history.append(("assistant", full))
             self.q.put(("done", full))
         except Exception as exc:
-            self.q.put(("done", f"我这边有点小状况（{exc}），但我在呢，你继续说我听着。"))
+            fb = self._fallback_reply_text(user_text)
+            self.history.append(("assistant", fb))
+            self.q.put(("done", fb))
+            self.q.put(("status", f"本地模型刚才出了点状况，已用内置高情商回复接住（{exc}）"))
 
     # ------------------------------------------------------------ 消息轮询
     def _poll_queue(self) -> None:
@@ -559,6 +698,27 @@ class ComfortApp:
                         self._cur_label = None
                         self._scroll_to_bottom()
                     self.thinking = False
+                    if self._cloud_auth_failed:
+                        self._refresh_status()
+                elif kind == "update_status":
+                    self._set_status(str(payload))
+                elif kind == "update_info":
+                    messagebox.showinfo("晚风更新", str(payload))
+                elif kind == "update_error":
+                    msg, manual = payload
+                    self._updating = False
+                    self._refresh_status()
+                    if manual:
+                        messagebox.showwarning("晚风更新", f"检查更新失败：{msg}\n（不影响当前使用；可稍后再点「🔄 更新」）")
+                elif kind == "update_done":
+                    ver, manual = payload
+                    self._updating = False
+                    self._set_status(f"已更新到 v{ver}，正在重启…")
+                    try:
+                        self.root.update_idletasks()
+                    except Exception:
+                        pass
+                    self._restart_after_update(str(ver))
         except queue.Empty:
             pass
         self.root.after(60, self._poll_queue)
