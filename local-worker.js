@@ -114,6 +114,8 @@ async function runGenerate(job) {
     temperature: job.temperature ?? 0.55,
     top_p: job.topP ?? 0.9,
     top_k: 20,
+    repetition_penalty: job.repetitionPenalty ?? 1.15,
+    no_repeat_ngram_size: job.noRepeatNgramSize ?? 3,
     ...(streamer ? { streamer } : {}),
   });
   const arr = ids.tolist()[0];
