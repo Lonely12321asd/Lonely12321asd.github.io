@@ -92,6 +92,9 @@ def small_talk_reply(text: str) -> str | None:
             # 纯道谢才走寒暄；“谢谢你，我好累/但我还是很难过”要交给情绪规则接住
             if keys[0] == "谢谢" and re.sub(r"[谢谢您你啦了呀啊感谢多谢\s,.!！?？~～]", "", t):
                 continue
+            # “早睡了一次，第二天很轻松”不是道晚安，别被“睡了”两个字误伤
+            if keys[0] == "晚安" and (len(re.sub(r"[\s，。！？,.!?~…]", "", t)) > 12 or re.search(r"(早睡|补觉|睡了一觉|睡得|睡饱)", t)):
+                continue
             return random.choice(replies)
     return None
 
@@ -112,41 +115,121 @@ def _pick(key: str, pool: list[str]) -> str:
     return out
 
 
-_CRISIS_RE = re.compile(
-    r"(自杀|轻生|割腕|跳楼|结束生命|上吊|活着没意思|活着没意义|活不下去|不想活下去了|"
-    r"消失算了|死了算了|不如死了|还是死了算了|自残|伤害自己|割自己|划手腕|划伤自己|"
-    r"不想活(?:了|啦|呀|啊|下去|着|$)|真不想活|真的不想活|(?:我|自己).{0,3}去死|(?:真想|好想|真的想|特别想)去死)"
+_CRISIS_STRONG_RE = re.compile(
+    r"(自杀|轻生|割腕|跳楼|结束生命|上吊|自残|伤害自己|割自己|划手腕|划伤自己|"
+    r"活着没意思|活着没意义|活不下去|消失算了|死了算了|不如死了|还是死了算了)"
+)
+_NEG_NEAR_RE = re.compile(
+    r"(?:不|没|没有|并不|不是|不会|从没|从未|从来不|才不会?)(?:会|去|要|真的|再|想|想过|打算|准备|至于|有想)?$"
 )
 
 
+def _is_negated_at(t: str, idx: int) -> bool:
+    before = t[max(0, idx - 6):idx]
+    return bool(_NEG_NEAR_RE.search(before))
+
+
 def is_crisis_message(text: str) -> bool:
-    """只有真的表达轻生念头才算危机；“我想死你了/笑死/不想活得太累/终于解脱了”不算。"""
+    """只有真的表达轻生念头才算危机；“我想死你了/笑死/不想活得太累/我没有想自杀/终于解脱了”不算。"""
     t = re.sub(r"\s+", "", str(text or ""))
     if not t:
         return False
-    if _CRISIS_RE.search(t):
+    if re.search(r"(?:真|真的)?不想活(?:了|啦|呀|啊|下去|着|$)", t) and not re.search(r"(?:没有|没|不是|并不是|才不会?)不想活", t):
         return True
-    if "想死" in t:
-        if re.search(r"(不|没|别|才不会?)想死", t):
-            return False
-        if re.search(r"想死(你|我|他|她|您|它|啦|了啦|你啦|我啦)", t):
-            return False
+    for m in _CRISIS_STRONG_RE.finditer(t):
+        if not _is_negated_at(t, m.start()):
+            return True
+    for m in re.finditer("想死", t):
+        if _is_negated_at(t, m.start()):
+            continue
+        after = t[m.end():m.end() + 2]
+        if re.match(r"(你|我|他|她|您|它|啦|了啦|你啦|我啦)", after):
+            continue
+        return True
+    m = re.search(r"(?:我|自己).{0,3}去死|(?:真想|好想|真的想|特别想)去死", t)
+    if m and not _is_negated_at(t, m.start()):
         return True
     return False
 
 
+def _plain_text(text: str) -> str:
+    return re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]+", "", str(text or ""))
+
+
+def _bigram_sim(a: str, b: str) -> float:
+    A, B = _plain_text(a), _plain_text(b)
+    if len(A) < 4 or len(B) < 4:
+        return 0.0
+    sa = {A[i:i + 2] for i in range(len(A) - 1)}
+    sb = {B[i:i + 2] for i in range(len(B) - 1)}
+    return len(sa & sb) / max(1, min(len(sa), len(sb)))
+
+
+def _polish_reply(reply: str, user_text: str = "") -> str:
+    """清理小模型输出：去思考标签/角色前缀/自我暴露/乱码标记，截断复读与超长段。"""
+    t = re.sub(r"<think>[\s\S]*?</think>", "", str(reply or ""), flags=re.S).strip()
+    t = re.sub(r"^\s*(?:晚风|助手|AI|assistant)\s*[:：]\s*", "", t, flags=re.I)
+    for a, b in (("我是一个人工智能", "我是晚风"), ("作为一个人工智能", "作为晚风"), ("我是人工智能", "我是晚风"),
+                 ("我是AI", "我是晚风"), ("我是语言模型", "我是晚风"), ("作为AI", "作为晚风"),
+                 ("作为一个AI", "作为晚风"), ("作为一个语言模型", "作为晚风"), ("我是聊天机器人", "我是晚风")):
+        t = t.replace(a, b)
+    t = re.sub(r"[*_`#]+", "", t)
+    t = re.sub(r"^\s*(?:[-•·]|\d+[.、])\s*", "", t, flags=re.M)
+    t = re.sub(r"[（(][^）)]{0,20}(?:叹气|微笑|轻声|停顿|摸摸头|笑)[^）)]{0,20}[）)]", "", t)
+    t = re.sub(r"([，。！？,.!?])\1+", r"\1", t)
+    t = re.sub(r"\s+", " ", t).strip()
+    m = re.search(r"(.{2,12})\1{2,}", t)
+    if m:
+        t = t[:m.start() + len(m.group(1))].strip()
+    ends = 0
+    for i, ch in enumerate(t):
+        if ch in "。！？!?":
+            ends += 1
+            if ends >= 3:
+                t = t[:i + 1]
+                break
+    if len(t) > 240:
+        cut = max(t.rfind("。", 0, 240), t.rfind("！", 0, 240), t.rfind("？", 0, 240))
+        t = t[:cut + 1] if cut >= 30 else t[:240].rstrip("，,、 ") + "。"
+    return t.strip()
+
+
+_KNOWLEDGE_Q_RE = re.compile(r"(是什么|什么意思|什么是|原理|定义|区别|怎么解释|如何理解|怎么理解|多少|多大|多远|多久|等于几|证明|计算|翻译|写一篇|作文|发明|历史|哪一年|谁发明|谁写的)")
+
+def _is_knowledge_question(text: str) -> bool:
+    t = str(text or "").strip()
+    if not re.search(r"[\u4e00-\u9fffA-Za-z]", t):
+        return False
+    return bool(_KNOWLEDGE_Q_RE.search(t))
+
+
 def _is_bad_reply(reply: str, user_text: str = "") -> bool:
-    """拦截空回复、循环复读、极短乱码、以及逐字照抄用户话的退化输出。"""
-    plain = re.sub(r"[\s，。！？,.!?~…、；;：:\"'「」“”()（）]", "", str(reply or ""))
-    if len(plain) < 4:
+    """拦截空回复、循环复读、极短乱码、AI 自我暴露，以及照抄用户话的退化输出。"""
+    raw = str(reply or "")
+    plain = _plain_text(raw)
+    if len(plain) < 5:
         return True
-    if len(set(plain)) / max(1, len(plain)) < 0.22:
+    if len(set(plain)) / max(1, len(plain)) < 0.26:
         return True
-    if re.search(r"(.{2,12})\1{3,}", str(reply or "")):
+    if re.search(r"(.{2,12})\1{3,}", raw):
         return True
-    u = re.sub(r"[\s，。！？,.!?~…、；;：:\"'「」“”()（）]", "", str(user_text or ""))
+    if re.search(r"(我是AI|人工智能|语言模型|聊天机器人|作为一个AI)", raw, re.I):
+        return True
+    if not re.search(r"[\u4e00-\u9fff]", raw) and re.search(r"[\u4e00-\u9fff]", str(user_text or "")):
+        return True
+    u = _plain_text(user_text)
     if len(u) >= 3 and plain == u:
         return True
+    if len(u) >= 3 and plain.startswith(u) and len(plain) - len(u) <= 3:
+        return True
+    if re.fullmatch(r"[，。！？,.!?~…、；;：:]+", raw.strip()):
+        return True
+    # 知识/解释类问题：回答里至少要出现一个与问题相关的实词字，否则判为跑题（防小模型答非所问）
+    if re.search(r"(是什么|什么意思|为什么|怎么|如何|区别|原理|定义|介绍|多少|多大|多远|多久|解释)", u) and re.search(r"[\u4e00-\u9fff]", u):
+        stop = set("帮我写一篇关于的了吗呢吧啊呀是什么为什么怎么如何区别原理定义介绍多少多大远久请解释一下你觉得人努力生活这个那个我你他她它们想说要能可以会有在")
+        kw = {c for c in u if "\u4e00" <= c <= "\u9fff" and c not in stop}
+        if kw and not any(c in plain for c in kw):
+            return True
     return False
 
 
@@ -157,7 +240,7 @@ _CRISIS_SUFFIX = (
 
 
 def _clean_core(text: str) -> str:
-    return re.sub(r"[\s，。！？,.!?~…、；;：:\"'「」“”()（）【】\[\]]", "", str(text or "")).strip()
+    return re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]+", "", str(text or ""))
 
 
 def _ai_emotion_question(text: str) -> bool:
@@ -210,6 +293,26 @@ def context_reply(text: str, history: list[tuple[str, str]] | None = None) -> st
             "你想让我看什么呀？我这边看不到你的屏幕或照片；把文字或代码直接贴在聊天里，我帮你一起看。",
             "我在呢，不过我只能听到你打字，看不到画面。你指的是哪句话或哪件事？说给我听听。",
             "好，不过我看不到你的画面，只能听你描述。你把最想让我注意的那一点用文字告诉我，我帮你一起分析。",
+        ])
+    if core in ("我该怎么说", "怎么说", "该怎么开口", "怎么跟他说", "怎么跟她说", "怎么和他说", "怎么和她说", "我该怎么跟他说", "我该怎么跟她讲"):
+        return _pick("ctx_how_to_say", [
+            "可以先说具体影响，比如“我明天早八，晚上十一点后能不能小声一点”，不翻旧账，只谈这一件事。",
+            "如果是室友太吵，可以只说具体影响和你的请求，比如“我明天早八，十一点后能不能小声一点”，不翻旧账。",
+        ])
+    if re.fullmatch(r"我?(能|该|要)?怎么帮(他|她|朋友|TA|ta|室友|同事)", core or ""):
+        return _pick("ctx_how_help", [
+            "不用急着给建议，先陪他把话说完，问一句“你现在最难受的是什么”，再看他需要的是陪着还是帮忙。",
+            "可以先问他想让你听他说，还是一起想办法。别急着替他做决定，他会更愿意开口。",
+        ])
+    if core in ("你给我建议", "给点建议", "给个建议", "你有什么建议", "给些建议"):
+        return _pick("ctx_advice", [
+            "我先给你一个最简单的建议：把要做的事拆到十分钟能开始的一小步，先动起来，再决定下一步。你现在最想先解决哪一件？",
+            "先别一次把所有事都排满，挑最急的一件，定一个四十五分钟的小目标。做完再调整，比一开始就要求完美更容易坚持。",
+        ])
+    if core in ("味道还行", "挺好吃", "还挺好吃", "还不错") and re.search(r"(做|饭|菜|厨|炒|煮)", _last_bot_message(history or [])):
+        return _pick("ctx_food_ok", [
+            "味道还行就是很实在的成功了。下次再做时可以记一下这次放了什么，慢慢就成自己的拿手菜了。",
+            "第一次或偶尔下厨能做成这样已经不错了，能吃、合自己口味就很好。",
         ])
     if len(core) > 14:
         return None
@@ -338,6 +441,432 @@ def context_reply(text: str, history: list[tuple[str, str]] | None = None) -> st
     return None
 
 
+def _scene_reply_v4(core: str) -> str | None:
+    """第四轮定向场景接话：覆盖睡眠、校园、家庭、人际、自我否定、任务等真实表达，避免极速模式套万能话术。"""
+    t = str(core or "")
+    if not t:
+        return None
+    # —— 睡眠 / 熬夜 ——
+    if re.search(r"(奶奶|爷爷|外公|外婆|姥姥|姥爷|亲人|家人).{0,10}(走了|去世|不在了|离开了|过世)", t):
+        return _pick("v4_grief", [
+            "亲人离开以后，家里一下子安静下来，那种空落落的感觉真的很难熬。不用逼自己马上走出来，想她的时候就慢慢说一说，我陪你。",
+            "失去亲近的人，心里像空了一块，这不是你不够坚强。难过的时候就难过一会儿，也可以跟我讲讲你记得的她。",
+        ])
+    if re.search(r"(早睡|睡得早|补觉|睡了一觉|睡了个好觉).{0,16}(轻松|舒服|精神|清醒|第二天|感觉|醒得早|好多了)|早睡.{0,6}感觉.{0,6}(轻松|舒服|精神)", t):
+        return _pick("v4_early_sleep_positive", [
+            "早睡一次，第二天整个人都轻一点，这种舒服是身体在告诉你：它很喜欢这个节奏。不用一下子逼自己每天完美，能多早一点就算赚到。",
+            "能早睡还睡出轻松感，说明你的身体其实很吃这一套。今晚要不要顺着这个感觉，再把上床时间提前一点点？",
+        ])
+    if re.search(r"^(我)?(昨晚|今天)?早睡(了|啦|成功|着)?$", t):
+        return _pick("v4_early_sleep", [
+            "能做到早睡真的很不容易，尤其现在大家都舍不得放下手机。第二天醒来感觉怎么样？",
+            "早睡成功一次就值得夸一下，别小看这一步。今晚要不要再试着比昨天早一点？",
+        ])
+    if re.search(r"(想开始早睡|打算早睡|要早睡|怎么早睡|早睡早起)", t):
+        return _pick("v4_sleep_plan", [
+            "想开始早睡是个好开头，先别一下子要求十点睡，比昨天早二十分钟就够。把手机放到伸手够不到的地方，会容易很多。",
+            "可以先定一个很小的目标：睡前十分钟不刷手机，洗漱完就躺下。慢一点调，比突然硬改更容易坚持。",
+        ])
+    if re.search(r"(熬夜|睡不着|失眠|凌晨才睡|睡不够|睡不醒|没睡过一样|醒来.{0,4}(累|没睡)|白天困|晚上.{0,4}精神|困得.{0,4}(不行|停不下来)|躺下.{0,6}(胡思乱想|想到)|一躺下|没休息够|怎么睡都|半夜.{0,4}醒)", t) and not re.search(r"(室友|舍友|宿舍|楼下|隔壁|邻居|他们|她们).{0,10}(太吵|很吵|吵|打游戏|带人|音乐|声音)", t):
+        return _pick("v4_sleep_trouble", [
+            "明明困得眼睛都睁不开了，脑子却还停不下来，那种又累又控制不住的感觉真的很磨人。别急着怪自己，今晚先把手机放远一点，慢慢来。",
+            "怎么睡都像没缓过来，确实很磨人。先别硬扛，今晚试着比昨天早放下手机十分钟，哪怕只早一点也算往前挪了。",
+            "身体累得不行，脑子却停不下来，这种状态真的很消耗人。先不用逼自己马上睡着，慢慢呼吸，我陪你缓一缓。",
+            "作息乱了的时候，白天困、晚上清醒，整个人都会发飘。先别骂自己，今晚给自己留十分钟安静收尾，慢慢调回来。",
+            "要是这种睡不好已经持续很久了，别一个人硬扛，可以跟信任的人说说，必要时去看看医生。",
+        ])
+
+    # —— 口音 / 催问 / 外貌 / 比较 ——
+    if re.search(r"(口音|普通话).{0,10}(笑|学|嘲笑|难听|不标准|土)|(学|笑|嘲笑).{0,10}(口音|普通话)", t):
+        return _pick("v4_accent", [
+            "被人拿口音学来学去，真的很让人难堪，也容易让人不敢开口。口音是你成长的地方留下的痕迹，不丢人。你可以直接告诉对方你不喜欢这样。",
+            "开口前本来鼓起勇气，结果被笑一下，心里肯定一下就缩回去了。普通话可以慢慢练，但别人拿它取笑你是不对的，你不用因此觉得自己差。",
+        ])
+    if re.search(r"(催我?找对象|催婚|催.{0,6}(对象|结婚|恋爱)|问工资|问.{0,4}收入|亲戚.{0,8}(问|催)|过年回家.{0,6}(怕|问))", t):
+        return _pick("v4_nosy_relatives", [
+            "一见面就被问对象、问工资，好像不给个交代就过不了关，真的很让人烦。日子是你自己在过，不用为了堵住别人的嘴去凑合，不想细说就笑着带过。",
+            "本来想回家放松，结果被追着问这些，确实很扫兴。你的收入、感情都不需要向所有人交代，先照顾好你自己的节奏。",
+        ])
+    if re.search(r"(长得不好看|嫌自己.{0,4}(丑|胖)|照镜子|越看越焦虑|我是不是很胖|外貌焦虑|长相)", t):
+        return _pick("v4_appearance", [
+            "会这样在意自己的样子，说明你很想被好好看待，这种心情很正常。可盯着镜子看久了，一点小瑕疵都会被放大，先离开镜子一会儿，别那样苛责自己。",
+            "长相只是你的一部分，你的认真和善意也会被人看见。你可以先别急着给自己下结论，我们看看是什么让你这么焦虑。",
+        ])
+    if re.search(r"(跟别人比|拿我.{0,8}比|和别人家的孩子比|和别人比|总觉得自己落后|别人都.{0,6}(比我强|往前走)|越比越难受)", t):
+        return _pick("v4_comparison", [
+            "明明都在努力，却总被拿去比较，那种不被看见的感觉真的很委屈。每个人的节奏不一样，你不需要用别人的进度来给自己打分。",
+            "看到别人往前走，自己就忍不住对照，越比心里越慌。你只是走在自己的时区里，慢一点不代表你差。",
+            "被最亲近的人拿来比较，心里肯定又委屈又堵。你可以试着告诉对方，你更希望他们先听你说说自己的难处。",
+        ])
+
+    if re.search(r"(批评我|说我|老师).{0,8}(有道理|说得对|确实没做好)", t):
+        return _pick("v4_criticism_valid", [
+            "明知道对方说得有道理，可被那样说还是委屈，这种拧巴很正常。你能看见自己的问题已经很不容易，别把批评变成对自己的全盘否定。",
+            "能承认对方说得有道理，说明你其实很愿意变好。但被批评时难受也是真的，不用因为“他说得对”就逼自己把委屈吞下去。",
+        ])
+
+    # —— 家庭 ——
+    if re.search(r"(我妈|我妈说|妈妈|爸妈|父母|家里人|家人|家里).{0,8}(不懂事|不理解我|不理解我的想法|不懂我|不支持我|完全不理解)", t):
+        return _pick("v4_family_not_understand", [
+            "被最亲近的人不理解，那种孤立无援的感觉特别重。先不用逼他们立刻认同，你可以把想法说得更具体一点，也给自己留一点空间。",
+            "被妈妈这样评价，心里肯定又委屈又堵。她可能也是着急，但说出口的话确实伤到你了。先别急着顶回去，等缓一点再告诉她你听见这话的感受。",
+        ])
+
+    # —— 室友 / 朋友 / 同学 ——
+    if re.search(r"(室友|舍友).{0,12}(作息|习惯).{0,6}(不一样|不同|冲突)|(室友|舍友).{0,12}(太吵|很吵|半夜|打游戏|带人回来|吵得|睡不着)", t):
+        return _pick("v4_roommate_noise", [
+            "室友之间一个想早点睡，一个还在忙，抬头不见低头见的，确实很磨人。先别憋着，找个都不太累的时间，把最影响彼此的一两条说开。",
+            "室友太吵、休息被打扰真的很让人火大，尤其你第二天还有课。可以先说具体影响，比如“我明天早八，晚上十一点后能不能小声一点”，不翻旧账。",
+            "累了一天还要被吵得睡不着，真的会很烦。先好好说一次你的作息需求，说不通再考虑耳塞或找辅导员协调。",
+        ])
+    if re.search(r"(新)?(室友|舍友).{0,8}(不太喜欢我|不喜欢我|冷淡|疏远|合不来|不好相处|不熟|尴尬|有隔阂)", t):
+        return _pick("v4_new_roommate", [
+            "刚住到一起就感觉对方态度淡淡的，心里难免会不自在。先别急着认定是自己不好，也可能只是还不熟。找个轻松的机会聊两句看看？",
+            "刚住到一起，彼此都还在摸索边界，不一定是你的问题。你最不习惯的是哪一点？",
+        ])
+    if re.search(r"(室友|舍友).{0,8}(拿我|用我|动我).{0,6}(东西|不打招呼|不问我)|拿我的东西|用我的东西", t):
+        return _pick("v4_roommate_boundary", [
+            "东西被用了却没问过，哪怕是小事也会让人很不舒服。可以先平静地把边界说清楚，别等到攒了一肚子火再爆发。",
+            "这种事憋久了会更难受。你可以直接说“下次用之前跟我说一声”，只谈自己的感受和底线，不用先指责对方。",
+        ])
+    if re.search(r"(朋友|好朋友|闺蜜|兄弟).{0,8}(不怎么理我|不理我|疏远|冷淡|躲着我)", t):
+        return _pick("v4_friend_distant", [
+            "对方态度一冷下来，心里就会忍不住猜是不是自己做错了什么。先别自己反复内耗，找个合适的时机直接问问最近是不是有什么误会。",
+            "本来以为关系挺好的，却突然被晾在一边，那种落空感真的很扎心。你可以主动问一次，也可以把精力留给真正愿意回应你的人。",
+        ])
+    if re.search(r"(好朋友|朋友|闺蜜|兄弟).{0,8}(吵架|闹僵|绝交|闹掰)", t):
+        return _pick("v4_friend_fight", [
+            "和好朋友闹僵，心里肯定一直悬着，既委屈又舍不得。先分清你真正想为哪句话道歉，也把你在意的地方说清楚，不是只有单方面低头。",
+            "和好朋友闹成这样，比跟陌生人吵架还难受，因为你是真的把对方当自己人。你先别急着怪自己，愿意把来龙去脉说给我听吗？",
+        ])
+    if re.search(r"(最好的)?朋友.{0,6}(要搬走|搬走|要离开|离开)", t):
+        return _pick("v4_friend_move", [
+            "明知道是好事，心里却空了一块，这种舍不得很正常。能成为这么好的朋友已经很珍贵了，距离变了，关系也可以慢慢找到新的相处方式。",
+            "离别前的那种空落落很磨人。你可以好好跟对方道个别，也可以约好以后怎么联系，不用逼自己马上不难过。",
+        ])
+    if re.search(r"(被同学|同学|被人|大家|室友).{0,6}(嘲笑|取笑|笑话)|嘲笑我|取笑我", t):
+        return _pick("v4_mocked", [
+            "被人当众取笑，心里肯定又难堪又生气。不管对方是不是开玩笑，让你不舒服就是不舒服，你不用假装大度。",
+            "被这样对待，脸热、心里堵都很正常。可以明确告诉对方你不喜欢这种玩笑，也可以先离开那个场合，别一个人硬撑着。",
+        ])
+    if re.search(r"(被误会|误会了|被人误会|冤枉).{0,12}(解释|说不清|百口莫辩|怎么解释)|被人误会|被误会", t):
+        return _pick("v4_misunderstood", [
+            "明明不是那样，却百口莫辩，那种憋屈真的很让人难受。先别急着一次说清所有，找最关键的那个人，把事实按顺序讲一遍就好。",
+            "被误会的时候，最难受的往往不是事情本身，而是别人已经先替你下了结论。你可以先冷静一下，再挑最要紧的一点解释，不用讨好所有人。",
+        ])
+    if re.search(r"(暗恋|喜欢的人|心动的人).{0,8}(有对象|有男朋友|有女朋友|有喜欢的人|不喜欢我|和别人在一起)", t):
+        return _pick("v4_crush_taken", [
+            "本来藏着一点期待，听到这个消息心里肯定会沉一下。先允许自己失落一阵子，不用急着装作无所谓。",
+            "那种还没开始就像被泼了一盆冷水的感觉，真的很不好受。你可以难过一会儿，但别因此觉得自己不够好。",
+        ])
+
+    # —— 自我评价 / 人际内耗 / 情绪边界 ——
+    if re.search(r"(嫌弃自己|讨厌自己|不喜欢自己|觉得自己很糟|看自己不顺眼)", t):
+        return _pick("v4_self_disgust", [
+            "连自己都开始嫌弃自己的时候，心里一定特别不好受。你最近可能对自己太苛刻了，别把所有问题都怪到自己头上，先别急着否定自己。",
+            "你会这样看自己，往往是被最近的事磨得没力气了，不代表你真的糟糕。有点心疼你，先别跟着那些话一起欺负自己，好吗？",
+        ])
+    if re.search(r"^(?:我)?(?:有点|很|好|特别|不太)?不开心$", t):
+        return _pick("v4_not_happy", [
+            "不开心的时候，心里像压了一层东西，做什么都没滋味。愿意跟我说说，是什么事让你难过吗？",
+            "听得出来你心情不太好。先不用逼自己马上开心起来，我陪你坐一会儿，想说什么都可以。",
+        ])
+    if re.search(r"(我是不是|我好|我很|我真的)?(很差|差劲|不够好|什么都不好|比不上别人)|我是不是真的很差", t):
+        return _pick("v4_selfworth_extra", [
+            "会这样问自己，说明你最近已经被什么事打击得挺厉害了。没做好一件事只说明这件事还需要练，不代表你这个人差。",
+            "你不是差，你只是现在太累了，才把所有不顺都算到自己头上。先别急着给自己下结论，愿意说说最让你受挫的那件吗？",
+        ])
+    if re.search(r"(撑不下去|撑不住了|快撑不住|坚持不下去|快崩溃|要崩溃|快扛不住)", t):
+        return _pick("v4_overwhelmed", [
+            "撑到现在已经很不容易了，会害怕也很正常。先别一个人扛着，把最压得你喘不过气的那件事告诉我，我们一起看看能不能先卸下一点。",
+            "你不是不够坚强，是扛的东西真的太多了。先停下来喘口气，找个信任的人陪着你，不用今天就把所有事都解决。",
+        ])
+    if re.search(r"(没人(真正)?懂我|没有人懂我|没人理解我|没有人理解我|没人能懂我)", t):
+        return _pick("v4_nobody_understands", [
+            "身边不是没人，可心里的话就是没人接得住，那种孤单很磨人。我不敢说完全懂你，但我愿意认真听你把话说完。",
+            "那种想倾诉却找不到人的感觉，确实很闷。至少现在我在听，你不用急着把话组织得很漂亮，想到哪说到哪就行。",
+        ])
+    if re.search(r"(讨好别人|总讨好|讨好型|不会拒绝|不敢拒绝)", t):
+        return _pick("v4_people_pleaser", [
+            "总先顾着别人的感受，把自己的需求往后放，时间久了真的很累。你不需要靠让所有人满意来证明自己值得被喜欢。",
+            "你不是不想拒绝，是怕拒绝之后被讨厌。可你的感受也很重要，先从一件小事开始说自己不太方便，慢慢来。",
+        ])
+    if re.search(r"(拒绝别人|说了不|拒绝.{0,6}(内疚|愧疚|不安)|说不之后.{0,6}(内疚|愧疚))", t):
+        return _pick("v4_refuse_guilt", [
+            "鼓起勇气说了不，却又开始反复责怪自己，这种内耗很折磨人。拒绝不代表你自私，你也有权利照顾自己的感受。",
+            "你会内疚，说明你很在意别人，但这不代表你必须答应所有事。可以先告诉自己：拒绝这件事，不等于拒绝这个人。",
+        ])
+    if re.search(r"(谈恋爱|恋爱).{0,10}(没有自己|失去自己|越来越累|委屈自己|失去自我)", t):
+        return _pick("v4_love_self_loss", [
+            "把对方放在生活正中间，慢慢把自己弄丢了，这种失衡会让人越来越累。你还是你，喜欢一个人不该以不断委屈自己为代价。",
+            "在关系里一直退让，看起来是在珍惜，其实会越来越委屈。你可以试着找回一点自己的时间和小事，不用每件事都围着对方转。",
+        ])
+
+    # —— 否定 / 空落 / 失望 / 开心不起来 / 不想说 ——
+    if re.search(r"(没有想自杀|没想自杀|没有想死|没想死|不想死|没有想伤害自己).{0,16}(睡觉|睡一觉|好好睡|好好休息|休息)", t):
+        return _pick("v4_negate_sleep", [
+            "听到你没有那种念头，我放心多了。只是想好好睡一觉的话，今晚先把手机放远一点，早点躺下休息，别逼自己马上睡着。",
+            "好，我知道你没有想伤害自己。你只是太累了、想好好睡一觉。那就先把今天放一放，洗个热水澡，早点休息。",
+        ])
+    if re.search(r"(没有想死|没想死|没有想自杀|没有想伤害自己|不想伤害自己|不会伤害自己)$", t):
+        return _pick("v4_negate_crisis", [
+            "听到你没有想伤害自己，我放心一点。要是心里还有压着的事，不用一个人扛，可以慢慢告诉我。",
+            "好，我相信你。但你会提到这些，可能最近也真的挺累的；有难受的地方可以说出来，我陪你。",
+        ])
+    if re.search(r"(不想死|没想死|没想过死|不想自杀|没有想自杀|不会自杀).{0,12}(累|辛苦|难受|压力|撑|睡一觉|睡觉|休息)", t):
+        return _pick("v4_not_suicide_but_tired", [
+            "听你说不想死，我先松了一口气；可那份活得太累，我也听见了。你已经撑了很久，不用一个人硬扛，愿意跟我说说是什么让你这么累吗？",
+            "好，我相信你。那种累到只想彻底睡一觉的感觉，确实很磨人。今晚先把让你撑着的事放一放，好好歇一会儿。",
+            "听到你没有想伤害自己，我放心一点。但你会冒出“太累了”的念头，说明真的需要有人搭把手了，别只靠自己撑着。",
+        ])
+    if re.search(r"(没难过|不难受|不是难过).{0,8}(空|空落落|空空的)|就是有点空", t):
+        return _pick("v4_empty_feeling", [
+            "不是难过，是心里空空的，那种感觉也很不好受。好像什么都提不起劲，又说不清缺了什么。最近这种空落落的时候多吗？",
+            "空落落的时候，连该为什么难过都找不到，反而更闷。先不用逼自己解释，我陪你坐一会儿。",
+        ])
+    if re.search(r"(不生气|没生气).{0,8}(失望|心凉)|只是很失望|我只是失望", t):
+        return _pick("v4_disappointed", [
+            "失望其实比生气更磨人，因为还抱着期待才更难受。你愿意跟我说说是谁、哪件事让你这么失望吗？",
+            "没发火不代表不难受，失望往往是自己默默往下沉。先让我陪你把这份落空说完。",
+        ])
+    if re.search(r"(不是想不开|没想不开|不是想死).{0,8}(想不通|想不明白)", t):
+        return _pick("v4_cant_figure_out", [
+            "嗯，我知道你不是想不开，只是有件事卡在心里怎么都想不通。那件事最让你绕不过去的是哪一点？",
+            "想不通的时候，脑子会一直反复转同一圈。你不用现在就找到答案，先把最卡的那一处说给我听，我们一起捋。",
+        ])
+    if re.search(r"(开心不起来|高兴不起来|没有抑郁|没抑郁|笑不出来)", t):
+        return _pick("v4_cant_be_happy", [
+            "开心不起来的时候，连笑都像在完成任务，这种状态确实很累。先不用急着给自己贴标签，但要是持续很久了，可以找专业的人聊聊。",
+            "不是不想开心，是心里像被什么压住了，提不起劲。今天先允许自己不舒服，不用逼自己马上好起来。",
+        ])
+    if re.search(r"(我)?没事.{0,4}(一点事都没有|真的一点事都没有)|真的一点事都没有", t):
+        return _pick("v4_insist_fine", [
+            "听你这么说，我放心一点；可你特意强调一点事都没有，我也在想你是不是怕我担心。真没事最好，要是还有一点没散掉，也可以慢慢告诉我。",
+            "好，我先不追问。但在我这儿不用装作完全没事，想说的时候再说，我都在。",
+        ])
+    if re.search(r"(想消失|消失一阵子|躲起来|谁也不见)", t):
+        return _pick("v4_want_disappear", [
+            "想从所有人的视线里消失一会儿，说明你真的累到不想再应付了。先给自己一点安全的空间喘口气，但别一个人扛着，找个人陪着你，好吗？",
+            "会有这种念头，不代表你真的想消失，可能是太想安静一下了。先告诉一个信任的人你需要缓一缓，别把自己彻底关起来。",
+        ])
+    if re.search(r"(心里堵|堵得慌).{0,8}(说不清|不知道为什么|说不上来)|心里堵得慌", t):
+        return _pick("v4_feeling_stuck", [
+            "说不清原因却一直堵着，这种感觉很难受。先不用逼自己立刻找到答案，慢慢呼吸，想到哪说到哪，我陪你理一理。",
+            "有时候情绪就是一团堵在胸口，找不到线头。先不用急着分析，先让它待一会儿，我陪着你。",
+        ])
+    if re.search(r"(什么都不想干|提不起劲|没动力|什么都不想做)", t):
+        return _pick("v4_no_energy", [
+            "一整天都提不起劲，连小事都像要花很大力气。今天先不逼自己高效，能从床上起来、吃点东西就已经很好了。",
+            "不想动的时候，先别急着骂自己懒。可能只是你前面绷得太久了，今天允许自己低电量一会儿。",
+        ])
+    if re.search(r"(什么都没做成|什么也没做成|一天.{0,4}没做成|今天废了)", t):
+        return _pick("v4_nothing_done", [
+            "一整天下来好像什么都没抓住，那种空落落的感觉挺打击人的。没做成不代表你懒，有时候只是状态真的不在，先歇一歇也没关系。",
+            "什么也没做成的时候，人很容易开始否定自己。今天先挑一件最小的事收个尾就好，哪怕只是洗个碗，也不算白过。",
+        ])
+    if re.search(r"(什么也不想说|不想说话|不想讲|不想聊)", t):
+        return _pick("v4_quiet", [
+            "没关系，不想说就不说。我可以安静陪着你，等你想开口的时候再叫我。",
+            "好，那我们先不勉强。你想休息就休息，想说话的时候随时叫我。",
+        ])
+
+    # —— 学习 / 考试 / 表达 ——
+    if re.search(r"(上课|听课).{0,6}(走神|听不进去)", t):
+        return _pick("v4_class_distract", [
+            "人坐在教室里，心思却飘走了，越提醒自己集中越容易慌。可以先试着记几个关键词，让手跟着动起来，比硬逼自己听完整节更容易回到状态。",
+            "听不进去不一定是你不想学，可能是太累或心里有事。先抓老师反复强调的关键词记下来，课后再补，不用逼自己一字不漏。",
+        ])
+    if re.search(r"(上课|听课).{0,6}(犯困|困)|每天.{0,4}困.{0,4}(上课|听不进去)", t):
+        return _pick("v4_class_doze", [
+            "困得撑不住还要硬坐着听课，那种又着急又没力气的状态真的很磨人。课间能趴一会儿就眯一下，晚上尽量早点睡，别全怪自己。",
+            "犯困的时候硬撑效率很低。课间出去走两步、洗把脸，或者先记下老师讲到的页码，回去再补，不用一边困一边骂自己。",
+        ])
+    if re.search(r"(背书|背了?就忘|背.{0,4}就忘|记不住)", t):
+        return _pick("v4_memorize", [
+            "背的时候好像记住了，一合上书又空了，确实挺打击人的。可以试试合上书先自己讲一遍，卡住的地方再翻回去看，比反复干读更牢。",
+            "背了就忘不等于你记性差，可能是方法还没对上。先挑一小段用自己的话复述，再回头核对，会比一遍遍干念更容易记住。",
+        ])
+    if re.search(r"(拖延|拖到最后|作业.{0,4}拖|老是拖)", t):
+        return _pick("v4_procrastinate", [
+            "明明心里一直惦记着，却总拖到最后一天才动手，那种又焦虑又动不了的感觉很磨人。先别骂自己，把任务拆到十分钟能开始的一小步试试。",
+            "拖延的时候不是不想做，是一想到要做就压力很大。先只做最小的一步，比如打开文档写标题，开始了后面会轻一点。",
+        ])
+    if re.search(r"(考试前|考前|上台|讲PPT|讲ppt|面试|答辩).{0,8}(紧张|怕|担心)|我还是紧张|可是我很紧张|好紧张", t):
+        return _pick("v4_nervous", [
+            "紧张很正常，说明你在意。先做几次慢呼吸，把注意力放到眼前能做的那一小步上，不用一口气想完整场。",
+            "越知道重要，越容易手心冒汗、脑子发空。可以先把开场三句话和最关键的一点记住，剩下的允许自己看着稿子讲。",
+            "紧张的时候心跳得厉害、手心出汗，都是身体在提醒你太在意了，不是你要完蛋了。我在这儿，慢慢来。",
+        ])
+    if re.search(r"(要上台|上台讲|讲PPT|讲ppt|答辩)", t):
+        return _pick("v4_presentation", [
+            "要当着大家讲，紧张太正常了。你是怕忘词，还是怕别人追问？",
+            "上台前会紧张，说明你想把它讲好。先把开场和每页最关键的一点练顺，剩下的允许自己不那么完美。",
+        ])
+    if re.search(r"(考完了?|考完试).{0,6}(感觉一般|一般|还行|没感觉)|感觉一般", t):
+        return _pick("v4_exam_meh", [
+            "考完先让自己松一口气吧，结果还没出来，不用现在就把自己判完。感觉一般也不一定真的差，先好好吃一顿、睡一觉。",
+            "刚考完心里没底很正常。先别急着对答案，给自己半天时间放空，等情绪落下来再看得失。",
+        ])
+    if re.search(r"(快考试|要考试|考试.{0,6}(复习不进去|看不进去)|复习不进去|学不进去|静不下心|看不进去书)", t):
+        return _pick("v4_cant_review", [
+            "越临近考试越看不进去，那种慌又使不上劲的感觉很难受。先把要考的内容列个最简清单，只挑一小块开始，不用一次全吞下。",
+            "书摆在眼前，脑子却总飘到别处，越急越静不下来。先别逼自己坐一整天，从十分钟的小任务开始，做完再歇一会儿。",
+        ])
+    if re.search(r"(去教室|去图书馆|去自习).{0,8}(怕|担心|不敢).{0,6}(别人|看|注意)", t):
+        return _pick("v4_fear_being_watched", [
+            "坐在教室里总担心别人注意自己，其实很难真正看进书。可以挑靠边或后排的位置，慢慢把注意力放回书上，别人大多也在忙自己的。",
+            "怕别人看，不代表你矫情，是太容易紧绷了。先选一个角落的位置，把书打开看一页就好，不用要求自己马上进入状态。",
+        ])
+    if re.search(r"(说话).{0,6}(得罪人|让人不舒服|总是说错话)|不会说话", t):
+        return _pick("v4_tactless", [
+            "话出口才发现让人不舒服，事后自己也会懊恼。先别把自己判成不会说话，回头看看是哪句话容易误会，下次换种说法就好。",
+            "你会在意有没有伤到别人，说明你其实很在乎关系。下次开口前先停半秒，想想这句话是在说事实还是在发泄情绪。",
+        ])
+    if re.search(r"(不敢|害怕|怕).{0,8}(在人前|在很多人面前|当众|上台|发言|讲话|演讲)|社恐", t):
+        return _pick("v4_public_speaking", [
+            "一到人多的时候就开始紧张，怕说错、怕被笑，那种绷着的感觉很累。先从小范围的发言练起，慢一点也没关系。",
+            "你不是不会说，是太怕被评价了。可以先准备一两句最想表达的话，把注意力放在内容上，而不是所有人都在看你。",
+        ])
+    if re.search(r"(准备|备考|复习).{0,4}(考证|证书|考试|四级|六级|计算机|软考)", t):
+        return _pick("v4_cert_prep", [
+            "愿意花时间准备证书挺难得的，现在复习到哪一步了？",
+            "有目标在往前推是好事，准备考证最容易卡在内容太多。你现在最担心的是时间不够，还是抓不住重点？",
+        ])
+    if re.search(r"(收到|拿到).{0,6}(面试通知|offer|录用通知)|面试通知", t):
+        return _pick("v4_interview_invite", [
+            "收到通知说明你的简历被看见了，这本身就是个好消息。你现在更多是开心，还是紧张？",
+            "能拿到面试机会就很不容易了。先别急着想结果，把自我介绍和两三个经历捋顺，比背标准答案更有用。",
+        ])
+    if re.search(r"(想|打算|要)去(图书馆|自习室|教室).{0,4}(学习|自习|看书|写作业)", t):
+        return _pick("v4_go_library", [
+            "想去图书馆说明你今天是想学进去的。你打算学多久，还是还没定？",
+            "愿意出门去自习就是个好开始。可以先定一个四十五分钟的小目标，只带最需要的一两样资料。",
+        ])
+    if re.search(r"(室友|舍友|朋友|同学|家人|我妈|我爸).{0,8}(说我|觉得我).{0,6}(太敏感|敏感|想太多)", t):
+        return _pick("v4_called_sensitive", [
+            "被这样评价，心里可能会忍不住反省是不是自己有问题。感受没有标准答案，你可以先看看事实是什么，再决定要不要改；不舒服的地方也值得被认真对待。",
+            "别人一句“你太敏感了”，很容易让你开始怀疑自己。你可以先问问自己：这件事是真的让我不舒服了吗？如果是，那它就不是小题大做。",
+        ])
+    if re.search(r"(路上|看见|看到|遇到).{0,4}(一只)?(猫|小猫|狗|小狗)", t):
+        return _pick("v4_saw_pet", [
+            "路上偶遇小猫，心情会突然软一下吧。它是粘人的那种，还是远远看了你一眼就跑？",
+            "这种小插曲挺治愈的。你是因为它开心了一点，还是有点想摸摸它？",
+        ])
+    if re.search(r"(你觉得呢|你说呢)", t):
+        return None
+
+    # —— 任务 / 实用请求 ——
+    if re.search(r"(写|来|帮我).{0,4}生日祝福|生日祝福", t):
+        return _pick("v4_birthday_wish", [
+            "可以呀，先给你一段通用的：愿你新的一岁少一点内耗，多一点被认真对待的时刻，生日快乐。你想写给谁、想更温暖还是更简短一点？",
+            "先来一句简短的：愿你新的一岁，睡得踏实、笑得真心，想做的事都慢慢有回音。生日快乐。要更正式还是更俏皮，我可以再改。",
+        ])
+    if re.search(r"(帮我)?翻译(一下)?", t):
+        return _pick("v4_translate", [
+            "可以，把原句发给我，再告诉我你想要自然一点还是正式一点，我帮你翻。",
+            "没问题，把要翻译的句子贴过来，顺便说一下是日常聊天还是书面使用，我按合适的语气来。",
+        ])
+    if re.search(r"(番茄炒蛋|西红柿炒蛋).{0,6}(怎么做|做法|怎么炒)", t):
+        return _pick("v4_tomato_egg", [
+            "先把鸡蛋炒到刚凝固盛出，再用油把番茄炒出汁，加点盐和一点糖调味，最后倒回鸡蛋翻匀就行。想要汤汁多可以加小半碗水，配米饭很稳。",
+            "鸡蛋打散先炒好盛出；锅里下番茄炒软出汁，加盐和一点点糖，再把鸡蛋倒回去翻匀。先炒蛋后炒番茄，蛋会更嫩。",
+        ])
+    if re.search(r"(忘带|忘记带|没带).{0,4}(钥匙|房卡|校园卡)|忘记带钥匙", t):
+        return _pick("v4_forgot_key", [
+            "临出门才发现忘带钥匙，真的会让人一下子烦躁起来。先看看室友或家人能不能送，进不去的话也可以联系宿管或开锁师傅，别一直站在门口着急。",
+            "别急，先确认是不是落在教室、包里或刚去过的地方。实在找不到就联系能送钥匙的人，或者找宿管帮忙。",
+        ])
+
+    # —— 日常寒暄 / 陪伴 ——
+    if re.search(r"你最近怎么样|最近过得怎么样|你最近好吗", t):
+        return _pick("v4_how_are_you", [
+            "我都挺好的，一直在这儿等你说话。你呢，最近过得顺心吗？",
+            "我这边一切正常，随时都在。你呢，最近有什么想跟我聊的？",
+        ])
+    if re.search(r"(晚风)?你在吗|在吗晚风|^在吗$", t):
+        return _pick("v4_are_you_there", [
+            "在的，你一叫我我就来了。今天过得怎么样？",
+            "我在呢。想说什么都可以，慢慢说。",
+        ])
+    if re.search(r"(你会|你能|可以).{0,6}(一直)?陪着我|你会一直陪着我吗", t):
+        return _pick("v4_company", [
+            "只要你想说话，我都会在这儿认真听。虽然我没法像人一样陪在你身边，但至少这一刻，你不是一个人。",
+            "我会尽力陪着你。你可以随时来找我说话，不用怕打扰我。",
+        ])
+    if re.search(r"(叫你|喊你)晚风|叫晚风可以吗", t):
+        return _pick("v4_call_name", [
+            "当然可以，晚风就是我的名字。你想怎么叫都行，听着挺亲切的。",
+            "可以呀，叫我晚风就好。你想聊什么，我都在。",
+        ])
+    if re.search(r"(拿到|获得|得).{0,4}(奖学金|奖状|奖杯)|被老师表扬|被表扬|拿到offer|面试过了|考上了|上岸了", t):
+        return _pick("v4_good_news", [
+            "哇，太好了！这不只是一份认可，也是你之前认真努力的回音。最想先跟谁分享这个好消息？",
+            "被看见、被认可的感觉真的很暖。是哪件事被夸了？跟我说说细节，我也替你高兴。",
+            "听到这个消息我都替你开心。先好好享受一下这份成就感，你值得。",
+        ])
+    if re.search(r"(跑步|跑了).{0,4}(五公里|5公里|几公里|步)|运动了|健身了", t):
+        return _pick("v4_exercise", [
+            "五公里跑下来真的很厉害，尤其是愿意出门动起来这一步。现在身体是什么感觉，累得多一点还是爽得多一点？",
+            "能坚持运动就很了不起。跑完记得拉伸、喝点水，别一下子吹冷风。",
+        ])
+    if re.search(r"(把房间|房间).{0,4}(收拾干净|收拾好|整理好)|收拾房间", t):
+        return _pick("v4_tidy_room", [
+            "收拾干净的一瞬间，心里也会跟着亮一点吧。你最满意的是哪一块？",
+            "把房间整理好其实很不容易，尤其是状态一般的时候。看着整齐的桌面，是不是也松了一口气？",
+        ])
+    if re.search(r"(我)?(今天)?做了.{0,3}(一顿|顿)?饭|自己做了饭|下厨了", t):
+        return _pick("v4_cooked", [
+            "自己动手做一顿饭，不管成没成，都挺有成就感的。做了什么菜，好吃吗？",
+            "愿意下厨已经很有生活感了。味道怎么样，下次还想再做一次吗？",
+        ])
+    if re.search(r"(心情不错|心情很好|今天心情好|有点开心|挺开心的|今天好开心|今天真开心)", t):
+        return _pick("v4_good_mood", [
+            "听着就让人轻松一点。今天是什么让你心情不错？",
+            "看你这么开心，我也跟着高兴。发生什么好事了？把好心情分我一点。",
+        ])
+    if re.search(r"(累但挺充实|累但充实|虽然累.{0,4}充实|很充实|挺充实)", t):
+        return _pick("v4_tired_but_full", [
+            "累归累，心里踏实的感觉也挺难得。今天最让你有成就感的是哪件事？",
+            "这种累和空耗不一样，是做了事之后的踏实。先歇一会儿，别把自己绷太紧。",
+        ])
+    if re.search(r"(有点|好|很)?无聊", t):
+        return _pick("v4_bored", [
+            "无聊的时候时间过得特别慢。想随便聊聊，还是我陪你找点小事做？",
+            "那正好，我陪你聊会儿。可以说说今天遇到的一件小事，哪怕很小也算。",
+        ])
+    if re.search(r"(刷手机|玩手机).{0,8}(停不下来|控制不住)|手机.{0,6}停不下来", t):
+        return _pick("v4_phone_scroll", [
+            "一刷就停不下来，回过神来又觉得时间没了，那种懊恼挺磨人的。你一般是在什么时候最容易刷起来？",
+            "可以先给手机设一个闹钟，到点就放到另一个房间，哪怕只离开十分钟，也比一直和自己较劲容易。",
+        ])
+    if re.search(r"(朋友|同学|室友|家人).{0,8}(状态不好|状态很差|心情不好|最近不好)", t):
+        return _pick("v4_friend_not_ok", [
+            "听到朋友状态不好，你心里肯定也惦记着。他是愿意说，还是只是提了一句？",
+            "能注意到朋友状态不对，说明你挺在乎他的。先别急着给建议，找个安静的时候问一句“你最近还好吗”就很好。",
+        ])
+    if re.search(r"(不想去|不想参加).{0,6}(社团|活动|聚会|上课|班级)|不想去参加", t):
+        return _pick("v4_no_social", [
+            "不想去往往不是懒，可能是社交太满，或者去了也不自在。你是累了，还是不太喜欢里面的人？",
+            "不想参加就先别勉强自己，请一次假试试，看看自己是暂时没劲，还是真的不适合。",
+        ])
+    if re.search(r"做梦|梦见", t):
+        return _pick("v4_dream", [
+            "梦到考试迟到，醒来心里估计还扑通扑通的。最近是不是有件事让你压力挺大？",
+            "梦里那种着急感会很真实，醒来还会累一下。最近最让你挂心的是考试、作业，还是别的安排？",
+        ])
+    if re.search(r"(想|希望).{0,4}开心一点|想让自己开心", t):
+        return _pick("v4_want_happy", [
+            "能主动想着让自己好过一点，已经很不容易了。你现在最想做的是有人陪，还是找件小事转移一下？",
+            "那我们先挑一件很小的事：下楼走十分钟、听首歌，或者洗个热水澡都行。不用一下子开心起来，先让自己松一点。",
+        ])
+    if re.search(r"(想|喜欢)一个人待着|不想见人|想独处", t):
+        return _pick("v4_want_alone", [
+            "想一个人待着，不一定是坏事，可能你只是需要一点不用应付人的空间。最近是社交太多累到了，还是心里有什么事？",
+            "那先给自己留一点安静的时间，不用为此内疚。等缓过来一点，再挑一两个真正想见的人联系就好。",
+        ])
+    return None
+
+
 def casual_reply(text: str) -> str | None:
     """常见日常/情绪/好事/求助的高情商接话；命中返回回复，否则 None 交给模型。"""
     raw = str(text or "").strip()
@@ -379,6 +908,9 @@ def casual_reply(text: str) -> str | None:
             "好，去教室自习也挺安静的。专心学一会儿，累了就歇一歇，我在这儿等你回来。",
             "去吧，找个舒服的位置。不用一口气学太久，记得中间起来活动一下。",
         ])
+    scene = _scene_reply_v4(core)
+    if scene:
+        return scene
 
     if re.match(r"^(我)?(真的|好)?想死(你|您|他|她|你们)(了|啦|呀|啊|了啦|死了|了呀)?$", core) or re.match(r"^想死(你|您)了", core):
         return ask("miss_so", [
@@ -695,7 +1227,10 @@ def light_reply(text: str, history: list[tuple[str, str]] | None = None) -> str:
 def smart_fallback_reply(text: str, history: list[tuple[str, str]] | None = None) -> str:
     if is_crisis_message(text):
         pool = next(r[2] for r in RULES if r[0] == "crisis")
-        return _pick("smart_crisis", pool)
+        ans = _pick("smart_crisis", pool)
+        if "12356" not in ans and "400-161-9995" not in ans:
+            ans += _CRISIS_SUFFIX
+        return ans
     return context_reply(text, history) or casual_reply(text) or light_reply(text, history)
 
 
@@ -1037,6 +1572,7 @@ MODEL_DIR = next((p for p in MODEL_CANDIDATES if _model_ready(p)), MODEL_CANDIDA
 # 晚风的 LoRA 微调适配器（由 train_lora.py 训练得到；存在就自动加载）
 # v2 优先，v1 留作回退；两个目录都保留在 models 下
 ADAPTER_CANDIDATES = [
+    r"D:\Python\models\wanfeng-lora-v4",
     r"D:\Python\models\wanfeng-lora-v3",
     r"D:\Python\models\wanfeng-lora-v2",
     r"D:\Python\models\wanfeng-lora",
@@ -1322,6 +1858,14 @@ class FallbackEngine:
         dic = dict_lookup_reply(text)
         if dic:
             return dic
+        if is_crisis_message(text):
+            hit = self.detect(text) or "crisis"
+            pool = next((r[2] for r in RULES if r[0] == hit), [])
+            if pool:
+                choice = random.choice(pool)
+                if "12356" not in choice and "400-161-9995" not in choice:
+                    choice += _CRISIS_SUFFIX
+                return choice
         follow = followup_reply(text, history or [])
         if follow:
             return follow
@@ -1336,6 +1880,8 @@ class FallbackEngine:
             return small
         rule_ans = ComfortBot._rule_only_reply(self, text)
         if rule_ans:
+            if is_crisis_message(text) and "12356" not in rule_ans and "400-161-9995" not in rule_ans:
+                return rule_ans + _CRISIS_SUFFIX
             return rule_ans
         hit = self.detect(text)
         if hit:
@@ -1473,6 +2019,14 @@ class ComfortBot:
         if dic_ans:
             yield dic_ans
             return
+        if is_crisis_message(user_text):
+            crisis_ans = self._rule_only_reply(user_text)
+            if crisis_ans:
+                yield crisis_ans
+                extra = self._crisis_suffix(user_text, crisis_ans)
+                if extra:
+                    yield extra
+                return
         follow = followup_reply(user_text, history)  # 「想 / 好 / 嗯 / 不想」等短回应顺着上一句接住
         if follow:
             yield follow
@@ -1503,54 +2057,92 @@ class ComfortBot:
             yield self._safe_fallback(user_text, history)
             return
 
+        # 知识/解释类问题：本地小模型容易答偏甚至胡编，宁可诚实说明也不硬答
+        if _is_knowledge_question(user_text):
+            yield ("这类知识题本地小模型容易答偏，我不想糊弄你，所以没有硬答。"
+                   "在模式里切到「云端 AI」接入云端模型会准确很多；"
+                   "或者告诉我你最想弄懂哪一部分，我们先把它拆小一点。")
+            return
+
         try:
-            import torch
-            from transformers import TextIteratorStreamer
+            from transformers import StoppingCriteria, StoppingCriteriaList, TextIteratorStreamer
+
+            class _TimeLimit(StoppingCriteria):
+                def __init__(self, start_at: float, limit_sec: float):
+                    self.start_at = start_at
+                    self.limit_sec = limit_sec
+
+                def __call__(self, input_ids, scores, **kwargs):
+                    return (time.monotonic() - self.start_at) > self.limit_sec
 
             messages = self._build_messages(history, user_text)
             prompt = self.tokenizer.apply_chat_template(messages, **self._format_kwargs)
             inputs = self.tokenizer([prompt], return_tensors="pt").to(self.model.device)
 
             streamer = TextIteratorStreamer(
-                self.tokenizer, skip_prompt=True, skip_special_tokens=True, timeout=120.0
+                self.tokenizer, skip_prompt=True, skip_special_tokens=True, timeout=35.0
             )
+            started = time.monotonic()
             kwargs = dict(
                 **inputs,
                 max_new_tokens=140,
                 do_sample=True,
-                temperature=0.7,
+                temperature=0.65,
                 top_p=0.85,
-                repetition_penalty=1.1,
+                repetition_penalty=1.15,
+                no_repeat_ngram_size=3,
                 pad_token_id=self.tokenizer.eos_token_id,
                 streamer=streamer,
+                stopping_criteria=StoppingCriteriaList([_TimeLimit(started, 25.0)]),
             )
             thread = threading.Thread(target=self.model.generate, kwargs=kwargs, daemon=True)
             thread.start()
-            got_any = False
             collected: list[str] = []
-            started = time.monotonic()
-            for piece in streamer:
-                if piece:
-                    got_any = True
-                    collected.append(piece)
-                    yield piece
-                if time.monotonic() - started > 60:
-                    break
-            thread.join(timeout=1)
+            timed_out = False
+            try:
+                for piece in streamer:
+                    if piece:
+                        collected.append(piece)
+                    if time.monotonic() - started > 30:
+                        timed_out = True
+                        break
+            except Exception:
+                timed_out = True
+            thread.join(timeout=0.5)
             full = "".join(collected).strip()
-            if not got_any or _is_bad_reply(full, user_text):
-                fb = self._safe_fallback(user_text, history)
-                if not got_any:
-                    yield fb
-                else:
-                    # 模型输出退化/复读/跑题时，用兜底话术补一条自然收尾
-                    yield "\n\n" + fb
-            extra = self._crisis_suffix(user_text, full or "".join(collected))
+            polished = _polish_reply(full, user_text)
+            prev_assistant = ""
+            for role, content in reversed(history or []):
+                if role == "assistant":
+                    prev_assistant = content
+                    break
+            bad = (
+                timed_out
+                or not polished
+                or _is_bad_reply(full.strip(), user_text)
+                or _is_bad_reply(polished, user_text)
+                or (prev_assistant and _bigram_sim(polished, prev_assistant) > 0.78)
+            )
+            if bad:
+                # 模型输出退化/超时/跑题时，直接改用内置高情商兜底，不把半截坏话术展示给用户
+                fallback = self._safe_fallback(user_text, history)
+                for i in range(0, len(fallback), 4):
+                    yield fallback[i:i + 4]
+                extra = self._crisis_suffix(user_text, fallback)
+                if extra:
+                    yield extra
+                return
+            # 先校验、再分块输出，避免“已读乱回”的原始 token 直接上屏
+            for i in range(0, len(polished), 3):
+                yield polished[i:i + 3]
+            extra = self._crisis_suffix(user_text, polished)
             if extra:
                 yield extra
         except Exception as exc:  # 生成异常时兜底
             print(f"[晚风] 生成异常，改用话术兜底：{exc}")
-            yield self._safe_fallback(user_text, history)
+            fallback = self._safe_fallback(user_text, history)
+            for i in range(0, len(fallback), 4):
+                yield fallback[i:i + 4]
 
     def _rule_only_reply(self, text: str) -> str | None:
         """命中情绪关键词时返回内置共情话术（不命中返回 None，交给模型）。"""

@@ -1,9 +1,9 @@
 {
-  "version": "3.0.4",
-  "date": "2027-01-01",
+  "version": "4.0.0",
+  "date": "2027-01-02",
   "files": {
-    "app.py": "0ff2639aec30cd99b2871aad761a006a44e1e6ed9d854aec9bf17f3e87427350",
-    "bot_engine.py": "6ea7d6bbbad0c5a9f2ce5431b6d9f611a6fc3c2cb81bc2d3f34620c9b29f540d"
+    "app.py": "688ba9a7acc7a12b42b0a1e9931d77f3353357375095108bc93ba34f4bb7578c",
+    "bot_engine.py": "aba40fcb52378f1ff99e1e80787bf1da620d95bb6ab61b866fd894f169b0364a"
   },
-  "notes": "第三轮高情商与云端异常兜底；修复重复请求与多种自然表达；软件内更新无需重装"
+  "notes": "第四轮：v4 LoRA、真实模型质量守门、手机网页 9 秒超时兜底、知识题诚实兜底、软件内更新无需重装"
 }

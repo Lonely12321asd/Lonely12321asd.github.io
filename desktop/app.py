@@ -23,7 +23,7 @@ from tkinter import font as tkfont, messagebox
 
 from bot_engine import SYSTEM_PROMPT, ComfortBot, smart_fallback_reply
 
-APP_VERSION = "3.0.4"
+APP_VERSION = "4.0.0"
 UPDATE_BASE = os.environ.get(
     "WANFENG_UPDATE_BASE",
     "https://raw.githubusercontent.com/Lonely12321asd/Lonely12321asd.github.io/main/desktop",
