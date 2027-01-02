@@ -23,11 +23,15 @@ from tkinter import font as tkfont, messagebox
 
 from bot_engine import SYSTEM_PROMPT, ComfortBot, smart_fallback_reply
 
-APP_VERSION = "4.0.0"
-UPDATE_BASE = os.environ.get(
-    "WANFENG_UPDATE_BASE",
+APP_VERSION = "4.0.1"
+_ENV_UPDATE_BASE = os.environ.get("WANFENG_UPDATE_BASE", "").strip()
+_DEFAULT_UPDATE_BASES = [
+    "https://lonely12321asd.github.io/desktop",
     "https://raw.githubusercontent.com/Lonely12321asd/Lonely12321asd.github.io/main/desktop",
-).rstrip("/")
+    "https://cdn.jsdelivr.net/gh/Lonely12321asd/Lonely12321asd.github.io@main/desktop",
+]
+UPDATE_BASES = [b.rstrip("/") for b in (_ENV_UPDATE_BASE.split(",") if _ENV_UPDATE_BASE else _DEFAULT_UPDATE_BASES) if b.strip()]
+UPDATE_BASE = UPDATE_BASES[0]
 UPDATE_FILES = ["app.py", "bot_engine.py", "version.json"]
 
 # ----------------------------- 配色（柔和的暖色调） -----------------------------
@@ -408,8 +412,20 @@ class ComfortApp:
         try:
             import hashlib
             self.q.put(("update_status", "正在检查更新…"))
-            ver_raw = self._http_get(f"{UPDATE_BASE}/version.json?t={int(time.time())}", timeout=6)
-            vinfo = json.loads(ver_raw.decode("utf-8", "replace"))
+            vinfo = None
+            active_base = None
+            last_exc = None
+            for base in UPDATE_BASES:
+                try:
+                    ver_raw = self._http_get(f"{base}/version.json?t={int(time.time())}", timeout=6)
+                    vinfo = json.loads(ver_raw.decode("utf-8", "replace"))
+                    active_base = base
+                    break
+                except Exception as exc:
+                    last_exc = exc
+                    continue
+            if vinfo is None:
+                raise RuntimeError(f"所有更新源均无法连接，请检查网络后重试（{last_exc}）")
             remote_ver = str(vinfo.get("version") or "").strip()
             if not remote_ver:
                 raise RuntimeError("更新清单缺少版本号")
@@ -428,20 +444,32 @@ class ComfortApp:
             tmpdir = tempfile.mkdtemp(prefix="wanfeng_update_")
             downloaded: dict[str, str] = {}
             try:
-                for name in ("app.py", "bot_engine.py"):
-                    data = self._http_get(f"{UPDATE_BASE}/{name}?t={int(time.time())}", timeout=15)
-                    expect = str(files.get(name) or "").lower()
-                    got = hashlib.sha256(data).hexdigest().lower()
-                    if expect and expect != got:
-                        raise RuntimeError(f"{name} 校验不一致，已取消更新")
-                    if name == "app.py" and b"APP_VERSION" not in data:
-                        raise RuntimeError("下载的 app.py 不完整，已取消更新")
-                    if name == "bot_engine.py" and b"def smart_fallback_reply" not in data:
-                        raise RuntimeError("下载的 bot_engine.py 不完整，已取消更新")
-                    path = os.path.join(tmpdir, name)
-                    with open(path, "wb") as f:
-                        f.write(data)
-                    downloaded[name] = path
+                dl_exc = None
+                for base in ([active_base] + [b for b in UPDATE_BASES if b != active_base]):
+                    downloaded = {}
+                    try:
+                        for name in ("app.py", "bot_engine.py"):
+                            data = self._http_get(f"{base}/{name}?t={int(time.time())}", timeout=15)
+                            expect = str(files.get(name) or "").lower()
+                            got = hashlib.sha256(data).hexdigest().lower()
+                            if expect and expect != got:
+                                raise RuntimeError(f"{name} 校验不一致，已取消更新")
+                            if name == "app.py" and b"APP_VERSION" not in data:
+                                raise RuntimeError("下载的 app.py 不完整，已取消更新")
+                            if name == "bot_engine.py" and b"def smart_fallback_reply" not in data:
+                                raise RuntimeError("下载的 bot_engine.py 不完整，已取消更新")
+                            path = os.path.join(tmpdir, name)
+                            with open(path, "wb") as f:
+                                f.write(data)
+                            downloaded[name] = path
+                        dl_exc = None
+                        break
+                    except Exception as exc:
+                        dl_exc = exc
+                        downloaded = {}
+                        continue
+                if dl_exc is not None or len(downloaded) < 2:
+                    raise RuntimeError(f"下载更新文件失败：{dl_exc}")
                 for name, src in downloaded.items():
                     dst = os.path.join(here, name)
                     try:

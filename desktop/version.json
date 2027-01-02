@@ -1,9 +1,9 @@
 {
-  "version": "4.0.0",
+  "version": "4.0.1",
   "date": "2027-01-02",
   "files": {
-    "app.py": "688ba9a7acc7a12b42b0a1e9931d77f3353357375095108bc93ba34f4bb7578c",
+    "app.py": "7d10dcb1505df7adcb4155d8f923e8e595358d11259867ca0d855843efdfe02b",
     "bot_engine.py": "aba40fcb52378f1ff99e1e80787bf1da620d95bb6ab61b866fd894f169b0364a"
   },
-  "notes": "第四轮：v4 LoRA、真实模型质量守门、手机网页 9 秒超时兜底、知识题诚实兜底、软件内更新无需重装"
+  "notes": "修复软件内更新：GitHub Pages 优先，raw 与 jsDelivr 自动回退，解决 raw.githubusercontent.com 连接被重置导致无法检查更新"
 }
