@@ -2,8 +2,8 @@
   "version": "4.0.1",
   "date": "2027-01-02",
   "files": {
-    "app.py": "7d10dcb1505df7adcb4155d8f923e8e595358d11259867ca0d855843efdfe02b",
+    "app.py": "e277f0bf05f7d3a53ef1b0a082a222a473001a45837e7f2a092c89c65056f8ba",
     "bot_engine.py": "aba40fcb52378f1ff99e1e80787bf1da620d95bb6ab61b866fd894f169b0364a"
   },
-  "notes": "修复软件内更新：GitHub Pages 优先，raw 与 jsDelivr 自动回退，解决 raw.githubusercontent.com 连接被重置导致无法检查更新"
+  "notes": "修复软件内更新：GitHub API 主源，GitHub Pages / raw / jsDelivr 自动回退，解决 raw.githubusercontent.com 连接被重置导致无法检查更新"
 }

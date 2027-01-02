@@ -26,6 +26,7 @@ from bot_engine import SYSTEM_PROMPT, ComfortBot, smart_fallback_reply
 APP_VERSION = "4.0.1"
 _ENV_UPDATE_BASE = os.environ.get("WANFENG_UPDATE_BASE", "").strip()
 _DEFAULT_UPDATE_BASES = [
+    "https://api.github.com/repos/Lonely12321asd/Lonely12321asd.github.io/contents/desktop",
     "https://lonely12321asd.github.io/desktop",
     "https://raw.githubusercontent.com/Lonely12321asd/Lonely12321asd.github.io/main/desktop",
     "https://cdn.jsdelivr.net/gh/Lonely12321asd/Lonely12321asd.github.io@main/desktop",
@@ -401,6 +402,18 @@ class ComfortApp:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.read()
 
+    @classmethod
+    def _fetch_from_base(cls, base: str, name: str, timeout: int = 8) -> bytes:
+        if "api.github.com" in base:
+            import base64
+            raw = cls._http_get(f"{base}/{name}?ref=main", timeout=timeout)
+            obj = json.loads(raw.decode("utf-8", "replace"))
+            content = obj.get("content") or ""
+            if not content:
+                raise RuntimeError("GitHub API 返回缺少文件内容")
+            return base64.b64decode(content)
+        return cls._http_get(f"{base}/{name}?t={int(time.time())}", timeout=timeout)
+
     def _check_update_async(self, manual: bool = False) -> None:
         if self._updating:
             if manual:
@@ -417,7 +430,7 @@ class ComfortApp:
             last_exc = None
             for base in UPDATE_BASES:
                 try:
-                    ver_raw = self._http_get(f"{base}/version.json?t={int(time.time())}", timeout=6)
+                    ver_raw = self._fetch_from_base(base, "version.json", timeout=6)
                     vinfo = json.loads(ver_raw.decode("utf-8", "replace"))
                     active_base = base
                     break
@@ -449,7 +462,7 @@ class ComfortApp:
                     downloaded = {}
                     try:
                         for name in ("app.py", "bot_engine.py"):
-                            data = self._http_get(f"{base}/{name}?t={int(time.time())}", timeout=15)
+                            data = self._fetch_from_base(base, name, timeout=15)
                             expect = str(files.get(name) or "").lower()
                             got = hashlib.sha256(data).hexdigest().lower()
                             if expect and expect != got:
